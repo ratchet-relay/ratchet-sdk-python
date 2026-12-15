@@ -203,6 +203,8 @@ class Native:
                 ctypes.c_size_t,
                 ctypes.c_void_p,
                 ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
                 p_int,
             ),
             ctypes.c_int,
@@ -328,7 +330,8 @@ class Native:
         return int(r.code), _text(r.ext), _text(r.text)
 
     def publish(self, conn: int, topic: bytes, message_id: bytes, value: bytes) -> tuple[int, int]:
-        """(status, RRC_PUBLISH_* result). An empty value is sent as NULL with length 0."""
+        """(status, RRC_PUBLISH_* result). An empty value is sent as NULL with length 0, and no
+        headers as NULL with count 0."""
         result = ctypes.c_int(t.RRC_PUBLISH_OK)
         rc = int(
             self._publish(
@@ -339,6 +342,8 @@ class Native:
                 0,
                 value if value else None,
                 len(value),
+                None,
+                0,
                 ctypes.byref(result),
             )
         )

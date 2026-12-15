@@ -77,6 +77,7 @@ class ServerInfo(ctypes.Structure):
         ("txn_max_bytes", ctypes.c_uint32),
         ("txn_max_messages", ctypes.c_uint32),
         ("txn_timeout_ms", ctypes.c_uint32),
+        ("max_in_flight", ctypes.c_uint32),
     )
 
 

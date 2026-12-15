@@ -83,6 +83,7 @@ class FakeNative:
             txn_max_bytes=3000,
             txn_max_messages=4,
             txn_timeout_ms=5000,
+            max_in_flight=16,
         )
 
     def last_server_error(self, conn: int) -> int:
