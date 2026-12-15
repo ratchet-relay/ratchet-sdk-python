@@ -137,17 +137,29 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-The layout and integration tests need a built server. Point `RATCHET_SERVER_BUILD` at the build
-folder of a ratchet-server checkout at the commit in `.github/ratchet-server.ref`, with the targets
-`rr_client`, `rrd` and `rr_topic` built:
+The unit tests need nothing more. The others need parts of a server at the commit in
+`.github/ratchet-server.ref`:
 
-```sh
-RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
-```
+- The layout tests (`tests/layout`) need only the header `rr_client.h` and a C compiler (`CC`, or
+  `cc`). They take the header from `RATCHET_INCLUDE_DIR`, from the source of
+  `RATCHET_SERVER_BUILD`, or from `pkg-config`, so an installed `librr_client` is enough:
 
-The layout test needs only the header `rr_client.h`: it takes it from `RATCHET_INCLUDE_DIR`, from
-the source of `RATCHET_SERVER_BUILD`, or from `pkg-config`. Without them, those tests are skipped.
-With `RATCHET_TESTS_STRICT=1`, as in CI, they fail instead.
+  ```sh
+  PKG_CONFIG_PATH=/path/to/prefix/lib/pkgconfig .venv/bin/pytest tests/layout
+  ```
+
+- The integration tests (`tests/integration`, being written) start a local server, so they need a
+  build folder with the targets `rr_client`, `rrd` and `rr_topic` built. They also load
+  `librr_client` from that build, so the library and the server always match:
+
+  ```sh
+  RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
+  ```
+
+  That one setting runs every test, the layout tests included.
+
+Without what they need, those tests are skipped. With `RATCHET_TESTS_STRICT=1`, as in CI, they
+fail instead.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
