@@ -1,0 +1,249 @@
+"""Finding, loading and checking librr_client, and the typed calls the rest of the SDK makes."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from typing import Any
+
+from ..errors import LibraryError
+from . import types as t
+
+ENV_LIBRARY = "RATCHET_LIBRR_CLIENT"
+PKG_CONFIG_MODULE = "librr_client"
+# The librr_client version this SDK is written for. Its structs can change between minor versions
+# during 0.x, so the minor version must match too.
+SUPPORTED_VERSION = (0, 1)
+
+_load_lock = threading.Lock()
+_loaded: Native | None = None
+
+
+def unpack_version(packed: int) -> tuple[int, int]:
+    """The (major, minor) of a version packed as rrc_version packs it: major << 16 | minor."""
+    return packed >> 16, packed & 0xFFFF
+
+
+def is_supported(version: tuple[int, int]) -> bool:
+    return version == SUPPORTED_VERSION
+
+
+def _file_names() -> tuple[str, ...]:
+    if sys.platform == "darwin":
+        return ("librr_client.0.dylib", "librr_client.dylib")
+
+    return ("librr_client.so.0", "librr_client.so")
+
+
+def _pkg_config_libdir() -> str | None:
+    tool = shutil.which("pkg-config")
+
+    if tool is None:
+        return None
+
+    try:
+        done = subprocess.run(
+            [tool, "--variable=libdir", PKG_CONFIG_MODULE],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    libdir = done.stdout.strip()
+    return libdir if done.returncode == 0 and libdir else None
+
+
+def candidates() -> list[tuple[str, str]]:
+    """Where to look for the library, in order: (how it was found, a path or a file name).
+
+    The environment variable, when it is set, is the only place: a path given on purpose never falls
+    back to another library.
+    """
+    explicit = os.environ.get(ENV_LIBRARY)
+
+    if explicit:
+        return [(ENV_LIBRARY, explicit)]
+
+    found: list[tuple[str, str]] = []
+    name = ctypes.util.find_library("rr_client")
+
+    if name is not None:
+        found.append(("system search", name))
+
+    libdir = _pkg_config_libdir()
+
+    if libdir is not None:
+        found.extend(("pkg-config", os.path.join(libdir, f)) for f in _file_names())
+
+    found.extend(("loader default", f) for f in _file_names())
+    unique: dict[str, tuple[str, str]] = {}
+
+    for source, path in found:
+        unique.setdefault(path, (source, path))
+
+    return list(unique.values())
+
+
+def load() -> Native:
+    """The loaded and checked library, loaded on the first call."""
+    global _loaded
+
+    with _load_lock:
+        if _loaded is None:
+            _loaded = _load_first()
+
+        return _loaded
+
+
+def _load_first() -> Native:
+    tried: list[str] = []
+
+    for how, where in candidates():
+        try:
+            cdll = ctypes.CDLL(where)
+        except OSError as e:
+            tried.append(f"{where} ({how}): {e}")
+            continue
+
+        path = getattr(cdll, "_name", where)
+
+        try:
+            return Native(cdll, path)
+        except LibraryError as e:
+            tried.append(f"{where} ({how}): {e}")
+
+    detail = "\n  ".join(tried) if tried else "nothing to try"
+    raise LibraryError(
+        "cannot load librr_client "
+        f"{SUPPORTED_VERSION[0]}.{SUPPORTED_VERSION[1]}. Install its dev package, or set "
+        f"{ENV_LIBRARY} to the library file. Tried:\n  {detail}"
+    )
+
+
+def _text(raw: bytes | None) -> str:
+    return "" if raw is None else raw.decode("utf-8", "replace")
+
+
+class Native:
+    """librr_client with the argument and result types of each function this SDK calls."""
+
+    def __init__(self, cdll: ctypes.CDLL, path: str) -> None:
+        self.path = path
+
+        try:
+            version_fn = cdll.rrc_version
+        except AttributeError:
+            raise LibraryError(
+                "this librr_client is too old: it has no rrc_version, so its struct layouts "
+                "cannot be checked"
+            ) from None
+
+        version_fn.argtypes = ()
+        version_fn.restype = ctypes.c_uint32
+        self.version = unpack_version(int(version_fn()))
+
+        if not is_supported(self.version):
+            raise LibraryError(
+                f"librr_client {self.version[0]}.{self.version[1]} is not supported: this SDK "
+                f"needs {SUPPORTED_VERSION[0]}.{SUPPORTED_VERSION[1]}"
+            )
+
+        c_conn = ctypes.c_void_p
+        p_int = ctypes.POINTER(ctypes.c_int)
+
+        def bind(name: str, args: tuple[Any, ...], result: Any) -> Any:
+            fn = getattr(cdll, name)
+            fn.argtypes = args
+            fn.restype = result
+            return fn
+
+        self._connect_ex = bind(
+            "rrc_connect_ex",
+            (ctypes.POINTER(t.Options), ctypes.POINTER(c_conn), p_int),
+            ctypes.c_int,
+        )
+        self._close = bind("rrc_close", (c_conn,), None)
+        self._set_timeout = bind("rrc_set_timeout", (c_conn, ctypes.c_uint32), ctypes.c_int)
+        self._server_info = bind("rrc_server_info", (c_conn,), ctypes.POINTER(t.ServerInfo))
+        self._last_server_error = bind("rrc_last_server_error", (c_conn,), ctypes.c_int)
+        self._not_taken = bind("rrc_not_taken", (ctypes.c_int, ctypes.c_int), ctypes.c_int)
+        self._peer_host = bind("rrc_peer_host", (c_conn,), ctypes.c_char_p)
+        self._peer_port = bind("rrc_peer_port", (c_conn,), ctypes.c_uint16)
+        self._strerror = bind("rrc_strerror", (ctypes.c_int,), ctypes.c_char_p)
+        self._server_strerror = bind("rrc_server_strerror", (ctypes.c_int,), ctypes.c_char_p)
+        self._last_rejection = bind("rrc_last_rejection", (c_conn,), ctypes.POINTER(t.Rejection))
+        self._publish = bind(
+            "rrc_publish",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                p_int,
+            ),
+            ctypes.c_int,
+        )
+
+    def connect(self, options: t.Options) -> tuple[int, int, int | None]:
+        """(status, server error, connection handle or None)."""
+        conn = ctypes.c_void_p()
+        server_error = ctypes.c_int(t.RRC_SRV_NONE)
+        rc = int(self._connect_ex(ctypes.byref(options), ctypes.byref(conn), server_error))
+        return rc, int(server_error.value), conn.value
+
+    def close(self, conn: int) -> None:
+        self._close(conn)
+
+    def set_timeout(self, conn: int, timeout_ms: int) -> int:
+        return int(self._set_timeout(conn, timeout_ms))
+
+    def server_info(self, conn: int) -> t.ServerInfo:
+        info: t.ServerInfo = self._server_info(conn).contents
+        return t.ServerInfo.from_buffer_copy(info)
+
+    def last_server_error(self, conn: int) -> int:
+        return int(self._last_server_error(conn))
+
+    def not_taken(self, status: int, server_error: int) -> bool:
+        return bool(self._not_taken(status, server_error))
+
+    def peer(self, conn: int) -> tuple[str, int]:
+        return _text(self._peer_host(conn)), int(self._peer_port(conn))
+
+    def strerror(self, status: int) -> str:
+        return _text(self._strerror(status))
+
+    def server_strerror(self, code: int) -> str:
+        return _text(self._server_strerror(code))
+
+    def last_rejection(self, conn: int) -> tuple[int, str, str]:
+        r: t.Rejection = self._last_rejection(conn).contents
+        return int(r.code), _text(r.ext), _text(r.text)
+
+    def publish(self, conn: int, topic: bytes, message_id: bytes, value: bytes) -> tuple[int, int]:
+        """(status, RRC_PUBLISH_* result). An empty value is sent as NULL with length 0."""
+        result = ctypes.c_int(t.RRC_PUBLISH_OK)
+        rc = int(
+            self._publish(
+                conn,
+                topic,
+                message_id,
+                None,
+                0,
+                value if value else None,
+                len(value),
+                ctypes.byref(result),
+            )
+        )
+        return rc, int(result.value)

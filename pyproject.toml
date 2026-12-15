@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ratchetrelay"
+version = "0.1.0.dev0"
+description = "The Python client for Ratchet Relay, over the server's C client library librr_client"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Networking",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://ratchetrelay.com"
+Source = "https://github.com/ratchet-relay/ratchet-sdk-python"
+Issues = "https://github.com/ratchet-relay/ratchet-sdk-python/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "mypy>=1.13", "ruff>=0.8"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.github", "/.idea", "/CLAUDE.md"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ratchetrelay"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+# The same script as in the Java SDK and the PHP extension: kept as they have it.
+extend-exclude = [".github/scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["integration: needs a local rrd (set RATCHET_SERVER_BUILD)"]

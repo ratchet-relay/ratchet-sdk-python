@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in the Python SDK does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste keys, certificates with their keys, or message payloads here. A security
+        problem goes to the private report form, not a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: SDK version
+      description: The output of `pip show ratchetrelay`, or the commit you installed.
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Ratchet Server and librr_client versions
+      description: The output of `rrd --version`, and of `python -c "import ratchetrelay; print(ratchetrelay.library_version())"`, with the server commit `librr_client` was built from if it differs.
+      placeholder: rrd 0.1.0-rc.1, librr_client (0, 1)
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version, OS and architecture
+      placeholder: CPython 3.13.1, Debian 13, amd64
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How librr_client was installed
+      options:
+        - Its dev package
+        - Built from source and installed
+        - Built from source, named by RATCHET_LIBRR_CLIENT
+        - Other (say below)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest Python script that shows it.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Traceback and log lines
+      description: The full traceback, and server log lines if they matter.
+      render: text

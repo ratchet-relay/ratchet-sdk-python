@@ -1,0 +1,12 @@
+# MessageId.from test vectors: one line per case, the id then the parts as a JSON array.
+# Made by an independent implementation of the algorithm. Algorithm: spec/message-id.md.
+3cca6d6f-a614-8975-9972-76c8a4f45345 ["order-1234"]
+f02e5d1b-fb95-8ffe-bce2-2ae0a2f2151a ["order", "1234", "created"]
+94b9936a-36b3-8b27-b978-ac7ca60eb684 ["ab", "c"]
+926e8575-fe40-8a78-9875-5739a1c59248 ["a", "bc"]
+641c94d3-c05b-84ff-8ef5-b0fd5eb03148 [""]
+f0713ea2-6a8f-8b5a-9309-10872c635d7f ["", ""]
+a43d257e-7abc-8d15-ace0-a58a2f4455a2 ["caf\u00e9"]
+ca189930-f1e4-8cbb-a6cc-49bc1dd27456 ["cafe\u0301"]
+8d0531ff-bc36-829a-b5ab-9f0fcdf0918c ["\u65e5\u672c", "\ud83d\ude00"]
+eaa8bdd3-f404-8b52-aaa2-74e78d76302e ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]

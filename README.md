@@ -1,0 +1,151 @@
+# Ratchet Python SDK
+
+The Python client for [Ratchet Relay](https://ratchetrelay.com). It wraps `librr_client`, the C
+client library of the [Ratchet Relay server](https://github.com/ratchet-relay/ratchet-server),
+through `ctypes`, and speaks the Ratchet wire protocol over TLS 1.3 with a client certificate.
+
+- Python 3.10 or later. Linux and macOS; not Windows.
+- Pure Python, with no dependencies of its own: it needs `librr_client` installed on the machine.
+- Fully typed (`py.typed`).
+- A blocking API, safe to share between threads.
+
+Built so far: connecting and publishing single messages. Topics, ACLs, subscriptions, the cluster
+calls, extensions and asyncio come next, and transactions once `librr_client` has them. The API may
+still change before 1.0, and so may `librr_client`: use a library built from the same server
+version as the servers.
+
+## What you need
+
+A running Ratchet Relay server, and `librr_client` 0.1 from the same server on the machine that runs
+Python. `librr_client` needs OpenSSL 3.5 or later.
+
+The client always uses TLS 1.3 with a client certificate, so it needs:
+
+- the address of one or more nodes (`host:port`). Any node can answer, because redirects find the
+  right one;
+- a client certificate and its key, as PEM files;
+- the CA certificate that signed the servers' certificates, as a PEM file;
+- the SPIFFE identity the servers must present, for example `spiffe://example.org/node/*`.
+
+The server's `rr_certgen` tool makes the certificates.
+
+The server denies by default. The certificate's identity is its SPIFFE ID, and ACL rules give that
+identity rights on topics: publish to send, consume to subscribe, admin to create, update and delete
+topics, monitor to read health and the node list.
+
+## Install
+
+There is no release on PyPI yet. Install from the repository:
+
+```sh
+pip install 'ratchetrelay @ git+https://github.com/ratchet-relay/ratchet-sdk-python'
+```
+
+`librr_client` will come in a dev package that installs it, its header and its pkg-config file to
+the system's default locations. Until then, build it from the server:
+
+```sh
+git clone https://github.com/ratchet-relay/ratchet-server
+cmake -S ratchet-server -B ratchet-server/build -DCMAKE_BUILD_TYPE=Release
+cmake --build ratchet-server/build --target rr_client
+```
+
+Then install it with `cmake --install`, or name the built file in `RATCHET_LIBRR_CLIENT`:
+
+```sh
+export RATCHET_LIBRR_CLIENT=$PWD/ratchet-server/build/src/client/librr_client.so   # .dylib on macOS
+```
+
+### Finding librr_client
+
+The SDK loads `librr_client` on the first `Client`, from the first of these that works:
+
+1. the file named by the environment variable `RATCHET_LIBRR_CLIENT` (then only that file);
+2. the system library search;
+3. the `libdir` that `pkg-config` gives for `librr_client`;
+4. the dynamic loader's default search.
+
+It refuses a library of another version, because the structs it shares with the library can
+change between versions. `ratchetrelay.library_version()` loads the library and says which version
+it found.
+
+## Example
+
+```python
+from ratchetrelay import Client, Message, MessageId, PublishResult, TlsConfig
+
+tls = TlsConfig("/etc/ratchet/client.pem", "/etc/ratchet/client.key", "/etc/ratchet/ca.pem")
+
+with Client(
+    ["rr1.example.org:7443", "rr2.example.org:7443"], tls, "spiffe://example.org/node/*"
+) as client:
+    # The id is the idempotency key: the same message sent twice is stored once.
+    message = Message(MessageId.from_parts("order-1001"), b'{"total": 42}')
+
+    if client.send("orders", message) is PublishResult.DUPLICATE:
+        pass  # The topic already held this message.
+```
+
+`send()` waits until the server has committed the message.
+
+`MessageId.from_parts()` gives the same id for the same parts in every Ratchet SDK, so a process
+that starts again, in any language, sends the same id for the same event. `MessageId.random()`
+makes a new one.
+
+## Errors and retries
+
+| Exception | When |
+|---|---|
+| `ValueError`, `TypeError` | An argument is not valid. Raised before anything is sent. |
+| `RuntimeError` | The client is closed. |
+| `ratchetrelay.LibraryError` | `librr_client` was not found, or is a version the SDK cannot use. |
+| `ratchetrelay.ConnectionFailedError` | No connection, or no reply: the outcome is unknown. |
+| `ratchetrelay.RequestTimeoutError` | No reply within the timeout (a `ConnectionFailedError`). |
+| `ratchetrelay.TlsError` | TLS failed, or the server's identity did not match. |
+| `ratchetrelay.ServerError` | The server refused. `code` says why. |
+| `ratchetrelay.StaleVersionError` | The topic or the ACL table changed since it was read. |
+| `ratchetrelay.RejectedError` | An extension of the topic refused the message. |
+| `ratchetrelay.ProtocolError` | The server sent something the client did not expect. |
+
+Every error the SDK raises for a request is a `ratchetrelay.RatchetError`. `retryable` says whether
+the same request may succeed later.
+
+The client tries a request again by itself while the server answers that it did not take it (`BUSY`,
+`NO_LEADER` or `STOPPING`): the first wait is 100 ms, each next one twice as long up to 1 s, and
+every try and wait fits in the client's `timeout`. After `NO_LEADER` or `STOPPING` it moves to
+another node, so give it more than one. A timeout or a lost connection is never retried, because the
+outcome is unknown: send the same message again, with the same id, to find out. Turn the retries
+off with `Client(..., retry=False)`.
+
+## Threads
+
+A client holds one connection, and requests from several threads take turns on it. For requests in
+parallel, open more clients. `ctypes` releases the GIL while `librr_client` waits for the server.
+
+Close a client with `close()` or a `with` block. A client that is dropped without that closes its
+connection when it is garbage collected.
+
+## Development
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e . --group dev
+.venv/bin/ruff check && .venv/bin/ruff format --check && .venv/bin/mypy
+.venv/bin/pytest
+```
+
+The layout and integration tests need a built server. Point `RATCHET_SERVER_BUILD` at the build
+folder of a ratchet-server checkout at the commit in `.github/ratchet-server.ref`, with the targets
+`rr_client`, `rrd` and `rr_topic` built:
+
+```sh
+RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
+```
+
+Without it, those tests are skipped. With `RATCHET_TESTS_STRICT=1`, as in CI, they fail instead.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

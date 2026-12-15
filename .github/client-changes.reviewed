@@ -1,0 +1,5 @@
+# The newest entry of ratchet-server's CLIENT-CHANGES.md that this SDK has dealt with: its heading
+# without the "###" and without the commit field (an entry says "(this commit)" until that is
+# filled in). CI fails while the server commit in ratchet-server.ref has a newer entry. Update this
+# line in the same pull request as the SDK work for that entry.
+2026-12-15 · C API: rrc_version
