@@ -12,8 +12,8 @@ through `ctypes`, and speaks the Ratchet wire protocol over TLS 1.3 with a clien
 - Fully typed (`py.typed`).
 - A blocking API, safe to share between threads.
 
-Built so far: connecting and publishing single messages. Topics, ACLs, subscriptions, the cluster
-calls, extensions and asyncio come next, and transactions once `librr_client` has them. The API may
+Built so far: connecting, publishing single messages, and managing topics. ACLs, subscriptions, the
+cluster calls, extensions and asyncio come next, and transactions once `librr_client` has them. The API may
 still change before 1.0, and so may `librr_client`: use a library built from the same server
 version as the servers.
 
@@ -98,6 +98,37 @@ with Client(
 that starts again, in any language, sends the same id for the same event. `MessageId.random()`
 makes a new one.
 
+## Topics
+
+`client.admin.topics` creates, reads, changes and deletes topics, on the client's connection. Each
+call needs admin on the topic.
+
+```python
+from datetime import timedelta
+
+from ratchetrelay import Retention, TopicChange, TopicOptions
+
+topics = client.admin.topics
+info = topics.create("orders", TopicOptions(partitions=1, retention=timedelta(days=7)))
+topics.get("orders")         # a TopicInfo, or None
+topics.list("ord*")          # every topic whose name starts with "ord"
+
+# A change names the settings version it was based on. A change that takes something away (here a
+# finite retention after for ever would) needs confirm_reduction=True.
+change = TopicChange(info, retention=Retention.forever())
+print(topics.preview_update(change).changed)
+topics.update(change)
+
+print(topics.preview_delete("orders").messages)
+topics.delete("orders")
+```
+
+A setting left out of `TopicOptions` takes the server's default. `create()` reads the new topic
+back, one more request; if another client deleted it in between, it raises
+`CreatedButNotReadError`, and the topic was created all the same. `update()` with a settings
+version that is no longer current raises `StaleVersionError`: read the topic again with `get()`.
+`list(node=...)` asks one node, on a connection of its own.
+
 ## Errors and retries
 
 | Exception | When |
@@ -110,6 +141,7 @@ makes a new one.
 | `ratchetrelay.TlsError` | TLS failed, or the server's identity did not match. A client certificate the server refuses shows as `ConnectionFailedError` for now (ratchet-server issue 265). |
 | `ratchetrelay.ServerError` | The server refused. `code` says why. |
 | `ratchetrelay.StaleVersionError` | The topic or the ACL table changed since it was read. |
+| `ratchetrelay.CreatedButNotReadError` | A topic was created, but was deleted before `create()` could read it back. |
 | `ratchetrelay.RejectedError` | An extension of the topic refused the message. |
 | `ratchetrelay.ProtocolError` | The server sent something the client did not expect. |
 

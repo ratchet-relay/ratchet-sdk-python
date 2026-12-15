@@ -176,3 +176,13 @@ class SubscriptionEndedError(RatchetError):
     def __init__(self, message: str, code: ErrorCode | int | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class CreatedButNotReadError(RatchetError):
+    """A topic was created, but it was gone when the client read it back: someone deleted it in
+    between. The create took effect; nothing is retried."""
+
+    def __init__(self, message: str, *, topic_name: str, topic_id: int) -> None:
+        super().__init__(message)
+        self.topic_name = topic_name
+        self.topic_id = topic_id
