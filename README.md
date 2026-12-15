@@ -217,8 +217,9 @@ The unit tests need nothing more. The others need parts of a server at the commi
   each in a temporary folder with its own CAs and certificates, so they need a build folder with
   the targets `rr_client`, `rrd`, `rr_topic` and `rr_acl` built, the extension module
   `src/extension/rr_protobuf/rr_protobuf.so` (in Ninja, build it by that path: the name
-  `rr_protobuf` is the CLI tool), and `openssl` on the `PATH`. They load `librr_client` from that build, so the library and the server always match,
-  unless `RATCHET_LIBRR_CLIENT` names another file:
+  `rr_protobuf` is the CLI tool), and `openssl` on the `PATH`. They load `librr_client` from that
+  build, so the library and the server always match, unless `RATCHET_LIBRR_CLIENT` names another
+  file:
 
   ```sh
   RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
