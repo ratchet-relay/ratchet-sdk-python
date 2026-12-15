@@ -46,7 +46,8 @@ def build() -> Path:
     if missing:
         unavailable(
             f"{ENV_SERVER_BUILD} lacks " + ", ".join(str(m) for m in missing) + ": build the "
-            "targets rrd, rr_client, rr_topic, rr_acl and rr_protobuf"
+            "targets rrd, rr_client, rr_topic and rr_acl, and the file "
+            "src/extension/rr_protobuf/rr_protobuf.so"
         )
 
     os.environ.setdefault(ENV_LIBRARY, str(library))

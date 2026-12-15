@@ -175,7 +175,9 @@ jobs:
         run: |
           cmake -S ratchet-server -B ratchet-server/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DRR_BUILD_TESTS=OFF
-          cmake --build ratchet-server/build --target rrd rr_client rr_topic rr_acl rr_protobuf
+          # The extension module by its file: in Ninja the name rr_protobuf is the CLI tool's.
+          cmake --build ratchet-server/build --target rrd rr_client rr_topic rr_acl \
+            src/extension/rr_protobuf/rr_protobuf.so
           tar -cf ratchet-server.tar \
             ratchet-server/build/rrd \
             ratchet-server/build/tools/rr_certgen \
