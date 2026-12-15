@@ -8,6 +8,7 @@ import pytest
 
 from ratchetrelay import (
     Encryption,
+    ExtensionChange,
     Retention,
     TopicChange,
     TopicInfo,
@@ -199,3 +200,31 @@ def test_topic_patterns() -> None:
 
     with pytest.raises(TypeError):
         topic_pattern(b"x")
+
+
+def test_extension_change_normalizes_its_lists() -> None:
+    names = ["a"]
+    change = ExtensionChange(_info(), enable=names, disable=("b",))
+    names.append("c")
+    assert (change.enable, change.disable) == (("a",), ("b",))
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({}, ValueError),
+        ({"enable": ["a"], "disable": ["a"]}, ValueError),
+        ({"enable": "a"}, TypeError),
+        ({"disable": [f"e{i}" for i in range(9)]}, ValueError),
+        ({"enable": ["x" * 64]}, ValueError),
+        ({"enable": [1]}, TypeError),
+    ],
+)
+def test_extension_change_refuses(fields: dict[str, object], error: type[Exception]) -> None:
+    with pytest.raises(error):
+        ExtensionChange(_info(), **fields)  # type: ignore[arg-type]
+
+
+def test_extension_change_needs_a_topic_info() -> None:
+    with pytest.raises(TypeError):
+        ExtensionChange("orders", enable=["a"])  # type: ignore[arg-type]

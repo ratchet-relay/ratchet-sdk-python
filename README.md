@@ -12,8 +12,8 @@ through `ctypes`, and speaks the Ratchet wire protocol over TLS 1.3 with a clien
 - Fully typed (`py.typed`).
 - A blocking API, safe to share between threads.
 
-Built so far: connecting, publishing single messages, and managing topics. ACLs, subscriptions, the
-cluster calls, extensions and asyncio come next, and transactions once `librr_client` has them. The API may
+Built so far: connecting, publishing single messages, and managing topics and ACLs. Subscriptions,
+the cluster calls, extension calls and asyncio come next, and transactions once `librr_client` has them. The API may
 still change before 1.0, and so may `librr_client`: use a library built from the same server
 version as the servers.
 
@@ -129,6 +129,36 @@ back, one more request; if another client deleted it in between, it raises
 version that is no longer current raises `StaleVersionError`: read the topic again with `get()`.
 `list(node=...)` asks one node, on a connection of its own.
 
+`change_extensions(ExtensionChange(info, enable=[...], disable=[...]))` enables and disables
+extensions on a topic, based on the topic's extension version, and `preview_extensions()` checks
+such a change without making it. `sample("orders")` reads one committed message of a topic, to
+preview it, without a cursor or an ack; it needs consume on the topic, and `budget_bytes` leaves out
+a value larger than that.
+
+## ACLs
+
+`client.admin.acls` reads and changes the rules that say which principal may publish, consume,
+administer or monitor which topics. A principal and a topic are each a value, or a prefix that ends
+in `*`. A change is based on the version of the table it was read from, and applies all its rows or
+none:
+
+```python
+from ratchetrelay import AclAction
+
+acls = client.admin.acls
+table = acls.list()  # the rules the client may see, and the table version
+acls.change(
+    table.change()
+    .grant("spiffe://example.org/app/billing", "orders-*", AclAction.PUBLISH | AclAction.CONSUME)
+    .revoke("spiffe://example.org/app/audit", "orders", AclAction.ADMIN)
+    .remove_principal("spiffe://example.org/app/old")
+)
+```
+
+A change holds at most 64 rows. When the table changed since it was read, `change()` raises
+`StaleVersionError`: list again and build the change again. Each node applies a change a moment
+apart, so right after a grant a request can still be denied.
+
 ## Errors and retries
 
 | Exception | When |
@@ -185,9 +215,11 @@ The unit tests need nothing more. The others need parts of a server at the commi
 
 - The integration tests (`tests/integration`) start local servers on free ports of `127.0.0.1`,
   each in a temporary folder with its own CAs and certificates, so they need a build folder with
-  the targets `rr_client`, `rrd`, `rr_topic` and `rr_acl` built, and `openssl` on the `PATH`. They
-  load `librr_client` from that build, so the library and the server always match, unless
-  `RATCHET_LIBRR_CLIENT` names another file:
+  the targets `rr_client`, `rrd`, `rr_topic` and `rr_acl` built, the extension module
+  `src/extension/rr_protobuf/rr_protobuf.so` (in Ninja, build it by that path: the name
+  `rr_protobuf` is the CLI tool), and `openssl` on the `PATH`. They load `librr_client` from that
+  build, so the library and the server always match, unless `RATCHET_LIBRR_CLIENT` names another
+  file:
 
   ```sh
   RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest

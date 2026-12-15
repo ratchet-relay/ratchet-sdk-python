@@ -7,7 +7,9 @@ client_tls (CLIENT_ID, the bootstrap admin), peer_tls (PEER_ID, trusted, with no
 granted) and stranger_tls (from a CA the server does not trust). Its rr.conf sets every path, so
 nothing of an installed server is read or written.
 
-The build folder holds rrd, tools/rr_certgen, src/cli/rr_topic and src/cli/rr_acl. The openssl
+The build folder holds rrd, tools/rr_certgen, src/cli/rr_topic, src/cli/rr_acl and the rr_protobuf
+extension (src/extension/rr_protobuf/rr_protobuf.so), which a server loads with
+protobuf_settings(build). The openssl
 program comes from the PATH. The tools link librr_client with the absolute path of the folder they
 were built in, so the programs run with the build's src/client first on the loader path: a build
 that was moved, as CI unpacks one, still runs, and with the library under test.
@@ -36,11 +38,26 @@ COMMAND_TIMEOUT = 30.0
 
 # The files of the build folder each server needs: rr_certgen is a script that configure writes.
 TOOLS = ("rrd", "tools/rr_certgen", "src/cli/rr_topic", "src/cli/rr_acl")
+# The server's protobuf extension, the one extension every build has. It reports the name
+# PROTOBUF_EXTENSION.
+PROTOBUF_MODULE = "src/extension/rr_protobuf/rr_protobuf.so"
+PROTOBUF_EXTENSION = "rr_protobuf"
 
 
 def missing_tools(build: Path) -> list[Path]:
-    """The files of TOOLS that are not in the build folder, or cannot be run."""
-    return [build / tool for tool in TOOLS if not os.access(build / tool, os.X_OK)]
+    """The files of TOOLS that are not in the build folder or cannot be run, and the protobuf
+    extension when it is missing."""
+    missing = [build / tool for tool in TOOLS if not os.access(build / tool, os.X_OK)]
+
+    if not (build / PROTOBUF_MODULE).is_file():
+        missing.append(build / PROTOBUF_MODULE)
+
+    return missing
+
+
+def protobuf_settings(build: Path) -> dict[str, dict[str, str]]:
+    """The rr.conf settings that load the protobuf extension at startup."""
+    return {"extensions": {"extension": str((build / PROTOBUF_MODULE).resolve())}}
 
 
 def free_port() -> int:

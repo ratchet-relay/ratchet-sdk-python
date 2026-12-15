@@ -14,8 +14,8 @@
 #   not dealt with. A newer entry marked plain "Impact: none." passes and is only listed in the
 #   log; "optional", "required", a conditional "none for ..." and a missing impact line still fail.
 #
-# - "build ratchet-server" builds rrd, librr_client, rr_topic and rr_acl at that commit once and
-#   keeps them in a cache per commit. The server needs OpenSSL 3.5: Debian trixie has it, the Ubuntu
+# - "build ratchet-server" builds rrd, librr_client, rr_topic, rr_acl and the rr_protobuf extension
+#   at that commit once and keeps them in a cache per commit. The server needs OpenSSL 3.5: Debian trixie has it, the Ubuntu
 #   runner does not.
 # - "integration tests" runs tests/integration against that build, in the official Python images on
 #   trixie (so librr_client finds the OpenSSL it was linked against), with the oldest and the newest
@@ -157,7 +157,7 @@ jobs:
         with:
           path: ratchet-server.tar
           # The word after trixie names the build: change it when the targets or the flags change.
-          key: ratchet-server-trixie-client-cli-${{ steps.ref.outputs.sha }}
+          key: ratchet-server-trixie-client-cli-ext-${{ steps.ref.outputs.sha }}
 
       - name: Check out ratchet-server
         if: steps.cache.outputs.cache-hit != 'true'
@@ -175,12 +175,15 @@ jobs:
         run: |
           cmake -S ratchet-server -B ratchet-server/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DRR_BUILD_TESTS=OFF
-          cmake --build ratchet-server/build --target rrd rr_client rr_topic rr_acl
+          # The extension module by its file: in Ninja the name rr_protobuf is the CLI tool's.
+          cmake --build ratchet-server/build --target rrd rr_client rr_topic rr_acl \
+            src/extension/rr_protobuf/rr_protobuf.so
           tar -cf ratchet-server.tar \
             ratchet-server/build/rrd \
             ratchet-server/build/tools/rr_certgen \
             ratchet-server/build/src/cli/rr_topic \
             ratchet-server/build/src/cli/rr_acl \
+            ratchet-server/build/src/extension/rr_protobuf/rr_protobuf.so \
             ratchet-server/build/src/client/librr_client.so \
             ratchet-server/build/src/client/librr_client.so.*
 
@@ -222,6 +225,7 @@ jobs:
           test -x ratchet-server/build/tools/rr_certgen
           test -x ratchet-server/build/src/cli/rr_topic
           test -x ratchet-server/build/src/cli/rr_acl
+          test -f ratchet-server/build/src/extension/rr_protobuf/rr_protobuf.so
           test -f ratchet-server/build/src/client/librr_client.so
 
       - name: Install

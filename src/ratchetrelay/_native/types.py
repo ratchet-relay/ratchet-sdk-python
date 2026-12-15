@@ -39,7 +39,17 @@ RRC_RETENTION_DEFAULT = 0
 RRC_RETENTION_FOREVER = 0xFFFF_FFFF_FFFF_FFFF
 
 RRC_EXTS_MAX = 8
+
+RRC_ACL_PUBLISH = 1
+RRC_ACL_CONSUME = 2
+RRC_ACL_ADMIN = 4
+RRC_ACL_MONITOR = 8
+RRC_ACL_PRINCIPAL_MAX = 2048
 RRC_ACL_TOPIC_MAX = 256
+RRC_ACL_BATCH_MAX = 64
+RRC_ACL_ADD = 1
+RRC_ACL_REMOVE = 2
+RRC_ACL_REMOVE_PRINCIPAL = 3
 
 RRC_ALTER_RETENTION = 1
 RRC_ALTER_MAX_MESSAGE = 2
@@ -166,6 +176,67 @@ class TopicAlterInfo(ctypes.Structure):
     )
 
 
+class TopicExtChange(ctypes.Structure):
+    _fields_ = (
+        ("expected_version", ctypes.c_uint32),
+        ("enable", ctypes.POINTER(ctypes.c_char_p)),
+        ("enable_count", ctypes.c_size_t),
+        ("disable", ctypes.POINTER(ctypes.c_char_p)),
+        ("disable_count", ctypes.c_size_t),
+        ("force", ctypes.c_int),
+    )
+
+
+class TopicExtInfo(ctypes.Structure):
+    _fields_ = (
+        ("topic_id", ctypes.c_uint32),
+        ("ext_version", ctypes.c_uint32),
+        ("added", ctypes.c_uint32),
+        ("removed", ctypes.c_uint32),
+        ("enabled", ctypes.c_uint32),
+        ("log_index", ctypes.c_uint64),
+    )
+
+
+class AclRule(ctypes.Structure):
+    _fields_ = (
+        ("principal", ctypes.c_char * (RRC_ACL_PRINCIPAL_MAX + 1)),
+        ("topic", ctypes.c_char * (RRC_ACL_TOPIC_MAX + 1)),
+        ("actions", ctypes.c_uint8),
+    )
+
+
+class AclRow(ctypes.Structure):
+    _fields_ = (
+        ("op", ctypes.c_uint8),
+        ("rule", AclRule),
+    )
+
+
+class AclChanged(ctypes.Structure):
+    _fields_ = (
+        ("version", ctypes.c_uint64),
+        ("log_index", ctypes.c_uint64),
+    )
+
+
+class Sample(ctypes.Structure):
+    _fields_ = (
+        ("found", ctypes.c_int),
+        ("sequence", ctypes.c_uint64),
+        ("commit_time_us", ctypes.c_uint64),
+        ("payload_tag", ctypes.c_uint32),
+        ("message_id", ctypes.c_uint8 * RRC_ID_BYTES),
+        ("key", ctypes.POINTER(ctypes.c_uint8)),
+        ("key_len", ctypes.c_size_t),
+        ("value", ctypes.POINTER(ctypes.c_uint8)),
+        ("value_len", ctypes.c_size_t),
+        ("value_size", ctypes.c_size_t),
+        ("value_omitted", ctypes.c_int),
+        ("data_", ctypes.POINTER(ctypes.c_uint8)),
+    )
+
+
 # The C name of each struct copied here, for the layout test and the size check at load.
 STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_options_t": Options,
@@ -177,4 +248,10 @@ STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_topic_drop_info_t": TopicDropInfo,
     "rrc_topic_change_t": TopicChange,
     "rrc_topic_alter_info_t": TopicAlterInfo,
+    "rrc_topic_ext_change_t": TopicExtChange,
+    "rrc_topic_ext_info_t": TopicExtInfo,
+    "rrc_acl_rule_t": AclRule,
+    "rrc_acl_row_t": AclRow,
+    "rrc_acl_changed_t": AclChanged,
+    "rrc_sample_t": Sample,
 }

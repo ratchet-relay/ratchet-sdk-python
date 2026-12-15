@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from dataclasses import dataclass, field
 
 from ratchetrelay import ErrorCode
@@ -42,6 +43,13 @@ class FakeNative:
     drop_info: t.TopicDropInfo = field(default_factory=t.TopicDropInfo)
     # Delete a topic right after its create, as another client could.
     vanish_on_create: bool = False
+    ext_changes: list[tuple[int, list[bytes], list[bytes], int, bool]] = field(default_factory=list)
+    ext_info: t.TopicExtInfo = field(default_factory=t.TopicExtInfo)
+    acl_rules: list[tuple[bytes, bytes, int]] = field(default_factory=list)
+    acl_version: int = 1
+    acl_changes: list[tuple[int, list[tuple[int, bytes, bytes, int]]]] = field(default_factory=list)
+    samples: list[library.SampleCopy | None] = field(default_factory=list)
+    budgets: list[int] = field(default_factory=list)
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         node = (options.host.decode(), options.port)
@@ -184,3 +192,49 @@ class FakeNative:
 
         self.altered.append((t.TopicChange.from_buffer_copy(change), dry_run, confirm_reduction))
         return rc, t.TopicAlterInfo.from_buffer_copy(self.alter_info)
+
+    def topic_ext(
+        self, conn: int, name: bytes, change: t.TopicExtChange, dry_run: bool
+    ) -> tuple[int, t.TopicExtInfo]:
+        rc = self._topic_call("ext", conn, name)
+
+        if rc != t.RRC_OK:
+            return rc, t.TopicExtInfo()
+
+        enable = [change.enable[i] for i in range(change.enable_count)]
+        disable = [change.disable[i] for i in range(change.disable_count)]
+        self.ext_changes.append((change.expected_version, enable, disable, change.force, dry_run))
+        return rc, t.TopicExtInfo.from_buffer_copy(self.ext_info)
+
+    def acl_list(
+        self, conn: int, principal: bytes | None
+    ) -> tuple[int, list[tuple[bytes, bytes, int]], int]:
+        rc = self._topic_call("acl_list", conn, principal or b"")
+
+        if rc != t.RRC_OK:
+            return rc, [], 0
+
+        rules = [r for r in self.acl_rules if principal is None or r[0] == principal]
+        return rc, rules, self.acl_version
+
+    def acl_change(
+        self, conn: int, expected_version: int, rows: ctypes.Array[t.AclRow]
+    ) -> tuple[int, int]:
+        rc = self._topic_call("acl_change", conn, b"")
+
+        if rc != t.RRC_OK:
+            return rc, 0
+
+        copied = [(r.op, r.rule.principal, r.rule.topic, r.rule.actions) for r in rows]
+        self.acl_changes.append((expected_version, copied))
+        self.acl_version += 1
+        return rc, self.acl_version
+
+    def sample(self, conn: int, topic: bytes, budget: int) -> tuple[int, library.SampleCopy | None]:
+        rc = self._topic_call("sample", conn, topic)
+        self.budgets.append(budget)
+
+        if rc != t.RRC_OK:
+            return rc, None
+
+        return rc, self.samples.pop(0) if self.samples else None

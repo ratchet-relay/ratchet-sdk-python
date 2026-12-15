@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import builtins
 import ctypes
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from .._native import types as t
 from ..admin import (
     DeleteImpact,
+    ExtensionChange,
+    ExtensionImpact,
     Retention,
+    SampledMessage,
     TopicChange,
     TopicInfo,
     TopicOptions,
@@ -19,9 +23,14 @@ from ..admin import (
     topic_pattern,
 )
 from ..errors import CreatedButNotReadError
+from ..messaging import MessageId
 
 if TYPE_CHECKING:
+    from .._native.library import SampleCopy
     from ..client import Client, NodeAddress
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_UINT32_MAX = 0xFFFF_FFFF
 
 
 def _text(raw: bytes) -> str:
@@ -97,6 +106,34 @@ def c_change(change: TopicChange) -> t.TopicChange:
         c.segment_bytes = change.segment_bytes
 
     return c
+
+
+def c_ext_change(change: ExtensionChange) -> t.TopicExtChange:
+    """The C change. The struct keeps the name arrays it points to alive."""
+    c = t.TopicExtChange(expected_version=change.topic.extension_version)
+
+    if change.enable:
+        names = [n.encode("utf-8") for n in change.enable]
+        c.enable = (ctypes.c_char_p * len(names))(*names)
+        c.enable_count = len(names)
+
+    if change.disable:
+        names = [n.encode("utf-8") for n in change.disable]
+        c.disable = (ctypes.c_char_p * len(names))(*names)
+        c.disable_count = len(names)
+
+    return c
+
+
+def sampled_message(copy: SampleCopy) -> SampledMessage:
+    return SampledMessage(
+        sequence=copy.sequence,
+        commit_time=_EPOCH + timedelta(microseconds=copy.commit_time_us),
+        message_id=MessageId.from_bytes(copy.message_id),
+        schema_version=copy.payload_tag,
+        value=copy.value,
+        value_size=copy.value_size,
+    )
 
 
 def update_impact(c: t.TopicAlterInfo) -> UpdateImpact:
@@ -201,6 +238,51 @@ class TopicsImpl:
 
     def preview_delete(self, name: str) -> DeleteImpact:
         return self._drop(name, dry_run=True)
+
+    def change_extensions(self, change: ExtensionChange) -> ExtensionImpact:
+        return self._ext(change, dry_run=False)
+
+    def preview_extensions(self, change: ExtensionChange) -> ExtensionImpact:
+        return self._ext(change, dry_run=True)
+
+    def sample(self, name: str, *, budget_bytes: int | None = None) -> SampledMessage | None:
+        raw = topic_name(name)
+
+        if budget_bytes is not None:
+            if isinstance(budget_bytes, bool) or not isinstance(budget_bytes, int):
+                raise TypeError(f"budget_bytes must be an int, not {type(budget_bytes).__name__}")
+
+            if not 1 <= budget_bytes <= _UINT32_MAX:
+                raise ValueError(f"budget_bytes must be 1 to {_UINT32_MAX}, not {budget_bytes}")
+
+        budget = budget_bytes or 0
+        native = self._client._native
+
+        def read(conn: int) -> tuple[int, SampledMessage | None]:
+            rc, copy = native.sample(conn, raw, budget)
+            return rc, None if copy is None else sampled_message(copy)
+
+        return self._client._request(read, f"sample topic {name}")
+
+    def _ext(self, change: ExtensionChange, *, dry_run: bool) -> ExtensionImpact:
+        if not isinstance(change, ExtensionChange):
+            raise TypeError(f"change must be an ExtensionChange, not {type(change).__name__}")
+
+        raw = topic_name(change.topic.name)
+        c = c_ext_change(change)
+        native = self._client._native
+
+        def ext(conn: int) -> tuple[int, ExtensionImpact]:
+            rc, info = native.topic_ext(conn, raw, c, dry_run)
+            return rc, ExtensionImpact(
+                extension_version=int(info.ext_version),
+                added=int(info.added),
+                removed=int(info.removed),
+                enabled=int(info.enabled),
+            )
+
+        verb = "preview the extension change of" if dry_run else "change the extensions of"
+        return self._client._request(ext, f"{verb} topic {change.topic.name}")
 
     def _find(self, raw: bytes, what: str) -> TopicInfo | None:
         native = self._client._native
