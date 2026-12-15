@@ -20,7 +20,7 @@
 # for a person to merge.
 #
 # A failure of this workflow itself (before any pull request exists, so no check reports it) opens
-# an issue labelled server-bump in this repo: "report" runs after "bump" with only issues: write.
+# an issue labeled server-bump in this repo: "report" runs after "bump" with only issues: write.
 # While such an issue is open, a later failure comments on it instead of opening another (a
 # scheduled run does not: it would comment every hour), and the next bump run that passes closes
 # it. A canceled run reports nothing.
