@@ -1,0 +1,129 @@
+# The README's "Ratchet server compatibility" badge: does the SDK pass its tests against the newest
+# commit of the server's main? The badge shows the result of this workflow's last run.
+#
+# No test runs here. The tests against a server commit run in the merge queue, on a temporary
+# branch that no badge can name, so each run works the answer out again from what the repository
+# shows:
+#
+# - passing: .github/ratchet-server.ref on main is the server's newest commit. It only gets there
+#   through the merge queue, which ran every test against it.
+# - failing: the server is ahead and the bump did not get through: the bump pull request's
+#   "CI result" failed, the merge queue's CI failed for it, or the last "Bump ratchet-server" run
+#   failed and left no pull request.
+# - passing, with a notice in the run: the server is ahead and the bump is still on its way. The
+#   newest commit is not tested yet, and nothing has failed.
+#
+# It runs when the answer can change: a merge that moves the server commit, the end of every CI
+# run and of every "Bump ratchet-server" run, and by hand.
+name: Ratchet server compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/ratchet-server.ref
+      - .github/workflows/server-compatibility.yml
+  workflow_run:
+    workflows: [CI, Bump ratchet-server]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: server-compatibility
+  cancel-in-progress: true
+
+env:
+  BRANCH: bot/ratchet-server
+  REF_FILE: .github/ratchet-server.ref
+
+jobs:
+  status:
+    name: tests against the newest server commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Work out the status
+        env:
+          # The server repository is public: the default token reads it.
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+
+          pass() {
+            echo "::notice::$1"
+            echo "**Passing**: $1" >> "$summary"
+            exit 0
+          }
+
+          fail() {
+            echo "::error::$1"
+            echo "**Failing**: $1" >> "$summary"
+            exit 1
+          }
+
+          # main as it is now, not the commit of the event: a run can start late.
+          ours=$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/$REF_FILE?ref=main" | tr -d '[:space:]')
+          theirs=$(gh api repos/ratchet-relay/ratchet-server/commits/main --jq .sha)
+
+          if [ "$ours" = "$theirs" ]; then
+            pass "main passed every test against ratchet-server ${theirs:0:7}, the newest commit."
+          fi
+
+          behind="main is tested against ratchet-server ${ours:0:7}; the newest commit is ${theirs:0:7}"
+          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
+            --json number,headRefOid --jq '.[0] // empty')
+
+          if [ -z "$pr" ]; then
+            # Until this repository has server-bump.yml, nothing moves the server commit.
+            if ! gh api "repos/$REPO/actions/workflows/server-bump.yml" > /dev/null 2>&1; then
+              fail "$behind, and there is no \"Bump ratchet-server\" workflow to move it."
+            fi
+
+            # The run itself, not its server-bump issue: the step that opens the issue can fail too.
+            bump=$(gh api "repos/$REPO/actions/workflows/server-bump.yml/runs?status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")]
+                    | first | .conclusion // empty')
+
+            if [ "$bump" = failure ]; then
+              fail "$behind, and the last \"Bump ratchet-server\" run failed: no bump pull request is open."
+            fi
+
+            pass "$behind. No bump pull request is open yet."
+          fi
+
+          number=$(jq -r .number <<< "$pr")
+          head=$(jq -r .headRefOid <<< "$pr")
+          pushed=$(gh api "repos/$REPO/commits/$head" --jq .commit.committer.date)
+
+          # The pull request's own check, on its head commit. The newest run of it counts.
+          check=$(gh api "repos/$REPO/commits/$head/check-runs?check_name=CI%20result" \
+            --jq '[.check_runs[] | select(.status == "completed")]
+                  | sort_by(.completed_at) | last | .conclusion // empty')
+
+          if [ "$check" = failure ]; then
+            fail "$behind, and the \"CI result\" check of bump pull request $number failed."
+          fi
+
+          # The merge queue's run for it, on gh-readonly-queue/<base>/pr-<number>-<base sha>. A
+          # cancelled run says nothing (the queue rebuilds its runs), and neither does a run from
+          # before the bump branch was last rebuilt.
+          queue=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=merge_group&per_page=50" \
+            --jq "[.workflow_runs[]
+                   | select(.head_branch | startswith(\"gh-readonly-queue/main/pr-$number-\"))
+                   | select(.conclusion == \"success\" or .conclusion == \"failure\")
+                   | select(.created_at >= \"$pushed\")]
+                  | first | .conclusion // empty")
+
+          if [ "$queue" = failure ]; then
+            fail "$behind, and the merge queue's CI failed for bump pull request $number."
+          fi
+
+          pass "$behind. Bump pull request $number is on its way: nothing has failed."

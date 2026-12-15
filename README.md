@@ -1,5 +1,8 @@
 # Ratchet Python SDK
 
+[![CI](https://github.com/ratchet-relay/ratchet-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ratchet-relay/ratchet-sdk-python/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Ratchet server compatibility](https://github.com/ratchet-relay/ratchet-sdk-python/actions/workflows/server-compatibility.yml/badge.svg)](https://github.com/ratchet-relay/ratchet-sdk-python/actions/workflows/server-compatibility.yml)
+
 The Python client for [Ratchet Relay](https://ratchetrelay.com). It wraps `librr_client`, the C
 client library of the [Ratchet Relay server](https://github.com/ratchet-relay/ratchet-server),
 through `ctypes`, and speaks the Ratchet wire protocol over TLS 1.3 with a client certificate.
