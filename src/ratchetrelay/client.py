@@ -9,14 +9,18 @@ import weakref
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from . import _retry
+from ._impl.admin import AdminImpl
 from ._native import errors as native_errors
 from ._native import library
 from ._native import types as t
 from .errors import ErrorCode, RequestTimeoutError, ServerError, TlsError
 from .messaging import Message, PublishResult
+
+if TYPE_CHECKING:
+    from .admin import Admin
 
 T = TypeVar("T")
 
@@ -298,6 +302,11 @@ class Client:
         return self._request(read, "server limits")
 
     @property
+    def admin(self) -> Admin:
+        """The admin services: ``client.admin.topics``. They use this client's connection."""
+        return AdminImpl(self)
+
+    @property
     def peer(self) -> NodeAddress:
         """The node that the connection is on now. It changes when a request follows a redirect."""
 
@@ -351,6 +360,53 @@ class Client:
             if rc == t.RRC_OK:
                 return value
 
+        error, server_error, peer = self._call_error(conn, rc, what)
+
+        if rc in native_errors.BREAKS_CONNECTION:
+            self._drop(resume=peer, avoid=None)
+        elif server_error in (ErrorCode.STOPPING, ErrorCode.NO_LEADER):
+            # The node stops, or it lost its cluster group: ask another node next.
+            self._drop(resume=None, avoid=peer)
+
+        raise error
+
+    def _request_on(
+        self, node: str | NodeAddress, call: Callable[[int], tuple[int, T]], what: str
+    ) -> T:
+        """A request on a connection of its own to that node, closed after it: no failover, and the
+        client's own connection stays where it is."""
+        target = NodeAddress.parse(node) if isinstance(node, str) else node
+
+        if not isinstance(target, NodeAddress):
+            raise TypeError(f"a node is 'host:port' or a NodeAddress, not {node!r}")
+
+        def attempt(left: float) -> T:
+            if self._closed:
+                raise RuntimeError("the client is closed")
+
+            deadline = time.monotonic() + left
+            rc, server_error, conn = self._native.connect(self._options(target, _millis(left)))
+
+            if rc != t.RRC_OK or conn is None:
+                raise self._connect_error(target, rc, server_error)
+
+            try:
+                rc = self._native.set_timeout(conn, _millis(deadline - time.monotonic()))
+
+                if rc == t.RRC_OK:
+                    rc, value = call(conn)
+
+                    if rc == t.RRC_OK:
+                        return value
+
+                raise self._call_error(conn, rc, what)[0]
+            finally:
+                self._native.close(conn)
+
+        return _retry.call(attempt, limit=self._timeout, retry=self._retry)
+
+    def _call_error(self, conn: int, rc: int, what: str) -> tuple[BaseException, int, NodeAddress]:
+        """The exception for a failed call on conn, its server error code and the node."""
         server_error = (
             self._native.last_server_error(conn)
             if rc in (t.RRC_ERR_SERVER, t.RRC_ERR_ENDED)
@@ -366,14 +422,29 @@ class Client:
             not_taken=self._native.not_taken(rc, server_error),
             rejection=self._native.last_rejection(conn) if rc == t.RRC_ERR_REJECTED else None,
         )
+        return error, server_error, peer
 
-        if rc in native_errors.BREAKS_CONNECTION:
-            self._drop(resume=peer, avoid=None)
-        elif server_error in (ErrorCode.STOPPING, ErrorCode.NO_LEADER):
-            # The node stops, or it lost its cluster group: ask another node next.
-            self._drop(resume=None, avoid=peer)
+    def _connect_error(self, node: NodeAddress, rc: int, server_error: int) -> BaseException:
+        return native_errors.from_status(
+            rc,
+            self._native.strerror(rc),
+            context=f"connect to {node}",
+            server_error=server_error,
+            server_text=self._native.server_strerror(server_error),
+            not_taken=self._native.not_taken(rc, server_error),
+        )
 
-        raise error
+    def _options(self, node: NodeAddress, timeout_ms: int) -> t.Options:
+        return t.Options(
+            host=node.host.encode(),
+            port=node.port,
+            cert_file=os.fsencode(self._tls.cert_file),
+            key_file=os.fsencode(self._tls.key_file),
+            ca_file=os.fsencode(self._tls.ca_file),
+            server_id=self._server_identity.encode(),
+            timeout_ms=timeout_ms,
+            max_redirects=self._max_redirects,
+        )
 
     def _peer(self, conn: int) -> NodeAddress:
         host, port = self._native.peer(conn)
@@ -402,17 +473,7 @@ class Client:
             if remaining <= 0:
                 break
 
-            options = t.Options(
-                host=node.host.encode(),
-                port=node.port,
-                cert_file=os.fsencode(self._tls.cert_file),
-                key_file=os.fsencode(self._tls.key_file),
-                ca_file=os.fsencode(self._tls.ca_file),
-                server_id=self._server_identity.encode(),
-                timeout_ms=_millis(remaining),
-                max_redirects=self._max_redirects,
-            )
-            rc, server_error, conn = self._native.connect(options)
+            rc, server_error, conn = self._native.connect(self._options(node, _millis(remaining)))
 
             if rc == t.RRC_OK and conn is not None:
                 self._handle.conn = conn
@@ -424,19 +485,7 @@ class Client:
 
                 return
 
-            failures.append(
-                (
-                    node,
-                    native_errors.from_status(
-                        rc,
-                        self._native.strerror(rc),
-                        context=f"connect to {node}",
-                        server_error=server_error,
-                        server_text=self._native.server_strerror(server_error),
-                        not_taken=self._native.not_taken(rc, server_error),
-                    ),
-                )
-            )
+            failures.append((node, self._connect_error(node, rc, server_error)))
 
         if not failures:
             raise RequestTimeoutError(f"no node could be reached within {left:g} s")

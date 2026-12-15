@@ -110,7 +110,9 @@ def test_field_offset_and_size(measured: dict[str, list[int]], c_name: str, fiel
 
 @pytest.mark.parametrize("name", sorted(CONSTANTS))
 def test_constant(measured: dict[str, list[int]], name: str) -> None:
-    assert CONSTANTS[name] == measured[f"const {name}"][0]
+    # The program prints each value as a long long, so UINT64_MAX comes out as -1: compare the
+    # 64-bit patterns.
+    assert CONSTANTS[name] % 2**64 == measured[f"const {name}"][0] % 2**64
 
 
 def test_every_status_is_known(measured: dict[str, list[int]]) -> None:

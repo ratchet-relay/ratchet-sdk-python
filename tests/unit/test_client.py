@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -20,114 +18,8 @@ from ratchetrelay import (
     TlsConfig,
     TlsError,
 )
-from ratchetrelay._native import library
 from ratchetrelay._native import types as t
-
-IDENTITY = "spiffe://example.org/node/*"
-NOT_TAKEN = {ErrorCode.BUSY, ErrorCode.STOPPING, ErrorCode.NO_LEADER}
-
-
-@dataclass
-class FakeNative:
-    """librr_client as the client sees it. A node answers each connect with the next entry of
-    its refusals (the last one repeats; RRC_OK connects), or connects when it has none. Each
-    publish answers the next entry of answers, or succeeds."""
-
-    refusals: dict[tuple[str, int], list[tuple[int, int]]] = field(default_factory=dict)
-    answers: list[tuple[int, int, int]] = field(default_factory=list)
-    connects: list[tuple[str, int]] = field(default_factory=list)
-    closed: list[int] = field(default_factory=list)
-    published: list[tuple[int, bytes, bytes, bytes]] = field(default_factory=list)
-    timeouts: list[int] = field(default_factory=list)
-    open: dict[int, tuple[str, int]] = field(default_factory=dict)
-    last_error: dict[int, int] = field(default_factory=dict)
-    version: tuple[int, int] = library.SUPPORTED_VERSION
-    path: str = "fake"
-    _next: int = 100
-
-    def connect(self, options: t.Options) -> tuple[int, int, int | None]:
-        node = (options.host.decode(), options.port)
-        self.connects.append(node)
-        queue = self.refusals.get(node)
-
-        if queue:
-            rc, server_error = queue.pop(0) if len(queue) > 1 else queue[0]
-
-            if rc != t.RRC_OK:
-                return rc, server_error, None
-
-        self._next += 1
-        self.open[self._next] = node
-        return t.RRC_OK, t.RRC_SRV_NONE, self._next
-
-    def close(self, conn: int) -> None:
-        assert conn in self.open, "closed twice or never opened"
-        del self.open[conn]
-        self.closed.append(conn)
-
-    def set_timeout(self, conn: int, timeout_ms: int) -> int:
-        self.timeouts.append(timeout_ms)
-        return t.RRC_OK
-
-    def server_info(self, conn: int) -> t.ServerInfo:
-        return t.ServerInfo(
-            session_id=1,
-            max_message_bytes=1000,
-            max_frame_bytes=2000,
-            txn_max_bytes=3000,
-            txn_max_messages=4,
-            txn_timeout_ms=5000,
-        )
-
-    def last_server_error(self, conn: int) -> int:
-        return self.last_error.get(conn, t.RRC_SRV_NONE)
-
-    def not_taken(self, status: int, server_error: int) -> bool:
-        return status == t.RRC_ERR_SERVER and server_error in NOT_TAKEN
-
-    def peer(self, conn: int) -> tuple[str, int]:
-        return self.open[conn]
-
-    def strerror(self, status: int) -> str:
-        return f"status {status}"
-
-    def server_strerror(self, code: int) -> str:
-        return f"server code {code}"
-
-    def last_rejection(self, conn: int) -> tuple[int, str, str]:
-        return 3, "ext", "no"
-
-    def publish(self, conn: int, topic: bytes, message_id: bytes, value: bytes) -> tuple[int, int]:
-        assert conn in self.open
-        self.published.append((conn, topic, message_id, value))
-        rc, server_error, result = (
-            self.answers.pop(0) if self.answers else (t.RRC_OK, 0, t.RRC_PUBLISH_OK)
-        )
-        self.last_error[conn] = server_error
-        return rc, result
-
-
-@pytest.fixture
-def tls(tmp_path: Path) -> TlsConfig:
-    for name in ("client.pem", "client.key", "ca.pem"):
-        (tmp_path / name).write_text("x")
-
-    return TlsConfig(tmp_path / "client.pem", tmp_path / "client.key", tmp_path / "ca.pem")
-
-
-@pytest.fixture
-def native(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeNative]:
-    fake = FakeNative()
-    monkeypatch.setattr(library, "load", lambda: fake)
-    yield fake
-
-
-@pytest.fixture
-def no_library(monkeypatch: pytest.MonkeyPatch) -> None:
-    def load() -> None:
-        raise AssertionError("the library was loaded before the arguments were checked")
-
-    monkeypatch.setattr(library, "load", load)
+from tests.unit.fake_native import IDENTITY, FakeNative
 
 
 def _message(value: bytes = b"v") -> Message:

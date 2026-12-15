@@ -195,6 +195,45 @@ class Native:
             ctypes.c_int,
         )
 
+        self._topic_create = bind(
+            "rrc_topic_create",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.POINTER(t.TopicOptions),
+                ctypes.POINTER(t.TopicCreated),
+            ),
+            ctypes.c_int,
+        )
+        self._topic_list = bind(
+            "rrc_topic_list",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.POINTER(t.TopicInfo)),
+                ctypes.POINTER(ctypes.c_size_t),
+            ),
+            ctypes.c_int,
+        )
+        self._topic_free = bind("rrc_topic_free", (ctypes.POINTER(t.TopicInfo),), None)
+        self._topic_drop = bind(
+            "rrc_topic_drop",
+            (c_conn, ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(t.TopicDropInfo)),
+            ctypes.c_int,
+        )
+        self._topic_alter = bind(
+            "rrc_topic_alter",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.POINTER(t.TopicChange),
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(t.TopicAlterInfo),
+            ),
+            ctypes.c_int,
+        )
+
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         """(status, server error, connection handle or None)."""
         conn = ctypes.c_void_p()
@@ -247,3 +286,51 @@ class Native:
             )
         )
         return rc, int(result.value)
+
+    def topic_create(
+        self, conn: int, name: bytes, options: t.TopicOptions
+    ) -> tuple[int, t.TopicCreated]:
+        """(status, the id and log index of the new topic)."""
+        created = t.TopicCreated()
+        rc = int(self._topic_create(conn, name, ctypes.byref(options), ctypes.byref(created)))
+        return rc, created
+
+    def topic_list(self, conn: int, pattern: bytes) -> tuple[int, list[t.TopicInfo]]:
+        """(status, a copy of each topic). The library's array is freed before this returns."""
+        topics = ctypes.POINTER(t.TopicInfo)()
+        count = ctypes.c_size_t(0)
+        rc = int(self._topic_list(conn, pattern, ctypes.byref(topics), ctypes.byref(count)))
+
+        try:
+            if rc != t.RRC_OK or not topics:
+                return rc, []
+
+            return rc, [t.TopicInfo.from_buffer_copy(topics[i]) for i in range(count.value)]
+        finally:
+            self._topic_free(topics)
+
+    def topic_drop(self, conn: int, name: bytes, dry_run: bool) -> tuple[int, t.TopicDropInfo]:
+        info = t.TopicDropInfo()
+        rc = int(self._topic_drop(conn, name, int(dry_run), ctypes.byref(info)))
+        return rc, info
+
+    def topic_alter(
+        self,
+        conn: int,
+        name: bytes,
+        change: t.TopicChange,
+        dry_run: bool,
+        confirm_reduction: bool,
+    ) -> tuple[int, t.TopicAlterInfo]:
+        info = t.TopicAlterInfo()
+        rc = int(
+            self._topic_alter(
+                conn,
+                name,
+                ctypes.byref(change),
+                int(dry_run),
+                int(confirm_reduction),
+                ctypes.byref(info),
+            )
+        )
+        return rc, info

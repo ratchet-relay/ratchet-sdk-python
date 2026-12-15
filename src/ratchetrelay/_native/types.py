@@ -31,6 +31,20 @@ RRC_NODE_HOST_MAX = 253
 RRC_PUBLISH_OK = 0
 RRC_PUBLISH_CONFLICT = 1
 
+RRC_ENC_DEFAULT = 0
+RRC_ENC_ON = 1
+RRC_ENC_OFF = 2
+
+RRC_RETENTION_DEFAULT = 0
+RRC_RETENTION_FOREVER = 0xFFFF_FFFF_FFFF_FFFF
+
+RRC_EXTS_MAX = 8
+RRC_ACL_TOPIC_MAX = 256
+
+RRC_ALTER_RETENTION = 1
+RRC_ALTER_MAX_MESSAGE = 2
+RRC_ALTER_SEGMENT = 4
+
 
 class Options(ctypes.Structure):
     _fields_ = (
@@ -64,9 +78,103 @@ class Rejection(ctypes.Structure):
     )
 
 
+class TopicOptions(ctypes.Structure):
+    _fields_ = (
+        ("partitions", ctypes.c_uint32),
+        ("max_message_bytes", ctypes.c_uint64),
+        ("segment_bytes", ctypes.c_uint64),
+        ("retention_ms", ctypes.c_uint64),
+        ("encryption", ctypes.c_uint8),
+        ("extensions", ctypes.POINTER(ctypes.c_char_p)),
+        ("extension_count", ctypes.c_size_t),
+        ("force", ctypes.c_int),
+        ("group", ctypes.c_char_p),
+        ("create_group", ctypes.c_int),
+    )
+
+
+class TopicCreated(ctypes.Structure):
+    _fields_ = (
+        ("topic_id", ctypes.c_uint32),
+        ("log_index", ctypes.c_uint64),
+    )
+
+
+class TopicInfo(ctypes.Structure):
+    _fields_ = (
+        ("name", ctypes.c_char * (RRC_TOPIC_NAME_MAX + 1)),
+        ("group", ctypes.c_char * (RRC_TOPIC_NAME_MAX + 1)),
+        ("topic_id", ctypes.c_uint32),
+        ("partitions", ctypes.c_uint32),
+        ("max_message_bytes", ctypes.c_uint32),
+        ("segment_bytes", ctypes.c_uint64),
+        ("retention_ms", ctypes.c_uint64),
+        ("messages", ctypes.c_uint64),
+        ("encrypted", ctypes.c_uint8),
+        ("settings_version", ctypes.c_uint32),
+        ("ext_version", ctypes.c_uint32),
+        ("extension_count", ctypes.c_size_t),
+        ("extensions", (ctypes.c_char * (RRC_EXT_NAME_MAX + 1)) * RRC_EXTS_MAX),
+    )
+
+
+class TopicDropInfo(ctypes.Structure):
+    _fields_ = (
+        ("topic_id", ctypes.c_uint32),
+        ("partitions", ctypes.c_uint32),
+        ("messages", ctypes.c_uint64),
+        ("bytes", ctypes.c_uint64),
+        ("acl_rules", ctypes.c_uint32),
+        ("consumers", ctypes.c_uint32),
+        ("cursors", ctypes.c_uint32),
+        ("staged_txns", ctypes.c_uint32),
+        ("prepared_txns", ctypes.c_uint32),
+        ("log_index", ctypes.c_uint64),
+        ("group", ctypes.c_char * 256),
+        ("group_bytes", ctypes.c_uint64),
+        ("not_hosted", ctypes.c_int),
+    )
+
+
+class TopicChange(ctypes.Structure):
+    _fields_ = (
+        ("mask", ctypes.c_uint32),
+        ("expected_version", ctypes.c_uint32),
+        ("retention_ms", ctypes.c_uint64),
+        ("max_message_bytes", ctypes.c_uint32),
+        ("segment_bytes", ctypes.c_uint64),
+    )
+
+
+class TopicAlterInfo(ctypes.Structure):
+    _fields_ = (
+        ("topic_id", ctypes.c_uint32),
+        ("settings_version", ctypes.c_uint32),
+        ("changed", ctypes.c_uint32),
+        ("reductions", ctypes.c_uint32),
+        ("old_retention_ms", ctypes.c_uint64),
+        ("new_retention_ms", ctypes.c_uint64),
+        ("old_max_message_bytes", ctypes.c_uint32),
+        ("new_max_message_bytes", ctypes.c_uint32),
+        ("old_segment_bytes", ctypes.c_uint64),
+        ("new_segment_bytes", ctypes.c_uint64),
+        ("detach_files", ctypes.c_uint32),
+        ("detach_bytes", ctypes.c_uint64),
+        ("detach_messages", ctypes.c_uint64),
+        ("log_index", ctypes.c_uint64),
+        ("not_hosted", ctypes.c_int),
+    )
+
+
 # The C name of each struct copied here, for the layout test and the size check at load.
 STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_options_t": Options,
     "rrc_server_info_t": ServerInfo,
     "rrc_rejection_t": Rejection,
+    "rrc_topic_options_t": TopicOptions,
+    "rrc_topic_created_t": TopicCreated,
+    "rrc_topic_info_t": TopicInfo,
+    "rrc_topic_drop_info_t": TopicDropInfo,
+    "rrc_topic_change_t": TopicChange,
+    "rrc_topic_alter_info_t": TopicAlterInfo,
 }
