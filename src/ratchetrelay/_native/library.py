@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass
 from typing import Any
 
 from ..errors import LibraryError
@@ -128,6 +129,18 @@ def _load_first() -> Native:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SampleCopy:
+    """A sampled message, copied out of the library's buffer."""
+
+    sequence: int
+    commit_time_us: int
+    payload_tag: int
+    message_id: bytes
+    value: bytes | None
+    value_size: int
+
+
 def _text(raw: bytes | None) -> str:
     return "" if raw is None else raw.decode("utf-8", "replace")
 
@@ -233,6 +246,50 @@ class Native:
             ),
             ctypes.c_int,
         )
+        self._bind_admin(bind, c_conn)
+
+    def _bind_admin(self, bind: Any, c_conn: Any) -> None:
+        """The ACL, extension change and sample calls."""
+        self._topic_ext = bind(
+            "rrc_topic_ext",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.POINTER(t.TopicExtChange),
+                ctypes.c_int,
+                ctypes.POINTER(t.TopicExtInfo),
+            ),
+            ctypes.c_int,
+        )
+        self._acl_list = bind(
+            "rrc_acl_list",
+            (
+                c_conn,
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.POINTER(t.AclRule)),
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_uint64),
+            ),
+            ctypes.c_int,
+        )
+        self._acl_free = bind("rrc_acl_free", (ctypes.POINTER(t.AclRule),), None)
+        self._acl_change = bind(
+            "rrc_acl_change",
+            (
+                c_conn,
+                ctypes.c_uint64,
+                ctypes.POINTER(t.AclRow),
+                ctypes.c_size_t,
+                ctypes.POINTER(t.AclChanged),
+            ),
+            ctypes.c_int,
+        )
+        self._sample = bind(
+            "rrc_sample",
+            (c_conn, ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(t.Sample)),
+            ctypes.c_int,
+        )
+        self._sample_free = bind("rrc_sample_free", (ctypes.POINTER(t.Sample),), None)
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         """(status, server error, connection handle or None)."""
@@ -334,3 +391,73 @@ class Native:
             )
         )
         return rc, info
+
+    def topic_ext(
+        self, conn: int, name: bytes, change: t.TopicExtChange, dry_run: bool
+    ) -> tuple[int, t.TopicExtInfo]:
+        info = t.TopicExtInfo()
+        rc = int(
+            self._topic_ext(conn, name, ctypes.byref(change), int(dry_run), ctypes.byref(info))
+        )
+        return rc, info
+
+    def acl_list(
+        self, conn: int, principal: bytes | None
+    ) -> tuple[int, list[tuple[bytes, bytes, int]], int]:
+        """(status, each rule as (principal, topic, actions), the table version). The library's
+        array is freed before this returns."""
+        rules = ctypes.POINTER(t.AclRule)()
+        count = ctypes.c_size_t(0)
+        version = ctypes.c_uint64(0)
+        rc = int(
+            self._acl_list(
+                conn, principal, ctypes.byref(rules), ctypes.byref(count), ctypes.byref(version)
+            )
+        )
+
+        try:
+            if rc != t.RRC_OK or not rules:
+                return rc, [], int(version.value)
+
+            copied = [
+                (bytes(rules[i].principal), bytes(rules[i].topic), int(rules[i].actions))
+                for i in range(count.value)
+            ]
+            return rc, copied, int(version.value)
+        finally:
+            self._acl_free(rules)
+
+    def acl_change(
+        self, conn: int, expected_version: int, rows: ctypes.Array[t.AclRow]
+    ) -> tuple[int, int]:
+        """(status, the table version after the change)."""
+        changed = t.AclChanged()
+        rc = int(self._acl_change(conn, expected_version, rows, len(rows), ctypes.byref(changed)))
+        return rc, int(changed.version)
+
+    def sample(self, conn: int, topic: bytes, budget: int) -> tuple[int, SampleCopy | None]:
+        """(status, the sampled message copied out, or None when the topic has none). The
+        library's buffers are freed before this returns."""
+        out = t.Sample()
+        rc = int(self._sample(conn, topic, budget, ctypes.byref(out)))
+
+        try:
+            if rc != t.RRC_OK or not out.found:
+                return rc, None
+
+            value: bytes | None = None
+
+            if not out.value_omitted:
+                # An empty value is NULL with length 0.
+                value = ctypes.string_at(out.value, out.value_len) if out.value_len else b""
+
+            return rc, SampleCopy(
+                sequence=int(out.sequence),
+                commit_time_us=int(out.commit_time_us),
+                payload_tag=int(out.payload_tag),
+                message_id=bytes(out.message_id),
+                value=value,
+                value_size=int(out.value_size),
+            )
+        finally:
+            self._sample_free(ctypes.byref(out))

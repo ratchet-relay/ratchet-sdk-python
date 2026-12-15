@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .acls import AclsImpl
 from .topics import TopicsImpl
 
 if TYPE_CHECKING:
@@ -19,3 +20,7 @@ class AdminImpl:
     @property
     def topics(self) -> TopicsImpl:
         return TopicsImpl(self._client)
+
+    @property
+    def acls(self) -> AclsImpl:
+        return AclsImpl(self._client)

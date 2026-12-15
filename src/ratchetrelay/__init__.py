@@ -1,10 +1,18 @@
 """The Python client for Ratchet Relay, over the server's C client library librr_client."""
 
 from .admin import (
+    AclAction,
+    AclChange,
+    AclRule,
+    Acls,
+    AclTable,
     Admin,
     DeleteImpact,
     Encryption,
+    ExtensionChange,
+    ExtensionImpact,
     Retention,
+    SampledMessage,
     TopicChange,
     TopicInfo,
     TopicOptions,
@@ -31,6 +39,11 @@ from .errors import (
 from .messaging import Message, MessageId, PublishResult
 
 __all__ = [
+    "AclAction",
+    "AclChange",
+    "AclRule",
+    "AclTable",
+    "Acls",
     "Admin",
     "Client",
     "ConnectionFailedError",
@@ -38,6 +51,8 @@ __all__ = [
     "DeleteImpact",
     "Encryption",
     "ErrorCode",
+    "ExtensionChange",
+    "ExtensionImpact",
     "InvalidArgumentError",
     "LibraryError",
     "Message",
@@ -49,6 +64,7 @@ __all__ = [
     "RejectedError",
     "RequestTimeoutError",
     "Retention",
+    "SampledMessage",
     "ServerError",
     "ServerLimits",
     "StaleVersionError",

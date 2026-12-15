@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -14,8 +14,12 @@ from ratchetrelay import (
     CreatedButNotReadError,
     Encryption,
     ErrorCode,
+    ExtensionChange,
+    ExtensionImpact,
+    MessageId,
     NodeAddress,
     Retention,
+    SampledMessage,
     ServerError,
     StaleVersionError,
     TlsConfig,
@@ -23,6 +27,7 @@ from ratchetrelay import (
     TopicOptions,
     TopicSetting,
 )
+from ratchetrelay._native import library
 from ratchetrelay._native import types as t
 from tests.unit.fake_native import IDENTITY, FakeNative
 
@@ -389,3 +394,104 @@ def test_the_extension_names_stay_alive_during_the_call(native: FakeNative, clie
     sent = native.created[0]
     assert ctypes.cast(sent.extensions, ctypes.c_void_p).value is not None
     assert _extensions(sent) == [b"protobuf"]
+
+
+def test_change_extensions(native: FakeNative, client: Client) -> None:
+    native.add_topic("orders", ext_version=3)
+    info = client.admin.topics.get("orders")
+    assert info is not None
+    native.ext_info = t.TopicExtInfo(topic_id=1, ext_version=4, added=2, removed=1, enabled=3)
+
+    impact = client.admin.topics.change_extensions(
+        ExtensionChange(info, enable=["protobuf", "audit"], disable=["old"])
+    )
+
+    assert native.ext_changes == [(3, [b"protobuf", b"audit"], [b"old"], 0, False)]
+    assert native.calls[-1][2] == b"orders"
+    assert impact == ExtensionImpact(extension_version=4, added=2, removed=1, enabled=3)
+
+
+def test_preview_extensions_is_a_dry_run(native: FakeNative, client: Client) -> None:
+    native.add_topic("orders")
+    info = client.admin.topics.get("orders")
+    assert info is not None
+
+    client.admin.topics.preview_extensions(ExtensionChange(info, disable=["old"]))
+
+    assert native.ext_changes == [(1, [], [b"old"], 0, True)]
+
+
+def test_a_stale_extension_change(native: FakeNative, client: Client) -> None:
+    native.add_topic("orders")
+    info = client.admin.topics.get("orders")
+    assert info is not None
+    native.topic_answers = [(FAILED, ErrorCode.TOPIC_VERSION)]
+
+    with pytest.raises(StaleVersionError, match="change the extensions of topic orders"):
+        client.admin.topics.change_extensions(ExtensionChange(info, enable=["a"]))
+
+
+def _copy(**fields: object) -> library.SampleCopy:
+    values: dict[str, object] = {
+        "sequence": 12,
+        "commit_time_us": 1_700_000_000_123_456,
+        "payload_tag": 2,
+        "message_id": bytes(range(1, 17)),
+        "value": b"hello",
+        "value_size": 5,
+    }
+    values.update(fields)
+    return library.SampleCopy(**values)  # type: ignore[arg-type]
+
+
+def test_sample(native: FakeNative, client: Client) -> None:
+    native.samples = [_copy()]
+
+    sampled = client.admin.topics.sample("orders")
+
+    assert sampled == SampledMessage(
+        sequence=12,
+        commit_time=datetime(2023, 11, 14, 22, 13, 20, 123456, tzinfo=timezone.utc),
+        message_id=MessageId.from_bytes(bytes(range(1, 17))),
+        schema_version=2,
+        value=b"hello",
+        value_size=5,
+    )
+    assert native.budgets == [0]
+    assert native.calls[-1][2] == b"orders"
+
+
+def test_sample_above_the_budget(native: FakeNative, client: Client) -> None:
+    native.samples = [_copy(value=None, value_size=5000)]
+
+    sampled = client.admin.topics.sample("orders", budget_bytes=100)
+
+    assert sampled is not None
+    assert (sampled.value, sampled.value_size) == (None, 5000)
+    assert native.budgets == [100]
+
+
+def test_sample_of_an_empty_topic(native: FakeNative, client: Client) -> None:
+    assert client.admin.topics.sample("orders") is None
+
+
+def test_a_refused_sample(native: FakeNative, client: Client) -> None:
+    native.topic_answers = [(FAILED, ErrorCode.LIMIT)]
+
+    with pytest.raises(ServerError, match="sample topic orders") as caught:
+        client.admin.topics.sample("orders", budget_bytes=1)
+
+    assert caught.value.code is ErrorCode.LIMIT
+
+
+@pytest.mark.parametrize(
+    ("budget", "error"),
+    [(0, ValueError), (2**32, ValueError), (True, TypeError), (1.5, TypeError)],
+)
+def test_sample_checks_the_budget(
+    native: FakeNative, client: Client, budget: object, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        client.admin.topics.sample("orders", budget_bytes=budget)  # type: ignore[arg-type]
+
+    assert native.calls == []

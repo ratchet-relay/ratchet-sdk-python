@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -46,16 +46,18 @@ def build() -> Path:
     if missing:
         unavailable(
             f"{ENV_SERVER_BUILD} lacks " + ", ".join(str(m) for m in missing) + ": build the "
-            "targets rrd, rr_client, rr_topic and rr_acl"
+            "targets rrd, rr_client, rr_topic, rr_acl and rr_protobuf"
         )
 
     os.environ.setdefault(ENV_LIBRARY, str(library))
     return folder
 
 
-def start_rrd(build: Path, root: Path) -> LocalRrd:
+def start_rrd(
+    build: Path, root: Path, settings: Mapping[str, Mapping[str, str]] | None = None
+) -> LocalRrd:
     """A standalone rrd where CLIENT_ID may do anything on the topics of TOPIC_PREFIX."""
-    rrd = LocalRrd(build, root)
+    rrd = LocalRrd(build, root, settings)
 
     try:
         rrd.grant(CLIENT_ID, f"{TOPIC_PREFIX}*:all")
