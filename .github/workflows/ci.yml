@@ -14,14 +14,18 @@
 #   not dealt with. A newer entry marked plain "Impact: none." passes and is only listed in the
 #   log; "optional", "required", a conditional "none for ..." and a missing impact line still fail.
 #
-# Still to come: a job that builds rrd and librr_client at that commit (on Debian trixie, for
-# OpenSSL 3.5) and runs the integration tests against them, with skipped tests failing.
+# - "build ratchet-server" builds rrd, librr_client, rr_topic and rr_acl at that commit once and
+#   keeps them in a cache per commit. The server needs OpenSSL 3.5: Debian trixie has it, the Ubuntu
+#   runner does not.
+# - "integration tests" runs tests/integration against that build, in the official Python images on
+#   trixie (so librr_client finds the OpenSSL it was linked against), with the oldest and the newest
+#   supported Python. Each test starts its own rrd. Strict: a skipped test fails.
 #
 # Make only "CI result" a required check (with "Require merge queue" on main): it passes when every
 # job passed, and its name is the same for a pull request and for the queue.
 #
 # When a Python version is added: add it to the matrix of "unit tests" and to the classifiers in
-# pyproject.toml.
+# pyproject.toml, and move the newest of "integration tests" to it.
 name: CI
 
 on:
@@ -126,6 +130,117 @@ jobs:
           RATCHET_TESTS_STRICT: "1"
         run: pytest tests/layout
 
+  server:
+    name: build ratchet-server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: debian:trixie-slim
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git
+
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/ratchet-server.ref
+          sparse-checkout-cone-mode: false
+
+      - name: Read the server commit
+        id: ref
+        run: echo "sha=$(tr -d '[:space:]' < .github/ratchet-server.ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore a build of this commit
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ratchet-server.tar
+          # The word after trixie names the build: change it when the targets or the flags change.
+          key: ratchet-server-trixie-client-cli-${{ steps.ref.outputs.sha }}
+
+      - name: Check out ratchet-server
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ratchet-relay/ratchet-server
+          ref: ${{ steps.ref.outputs.sha }}
+          path: ratchet-server
+          persist-credentials: false
+
+      - name: Build rrd, librr_client and the tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        # rr_certgen is a bash script that configure writes; it is not a build target. The tar
+        # keeps the layout of a built server folder, which RATCHET_SERVER_BUILD takes.
+        run: |
+          cmake -S ratchet-server -B ratchet-server/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRR_BUILD_TESTS=OFF
+          cmake --build ratchet-server/build --target rrd rr_client rr_topic rr_acl
+          tar -cf ratchet-server.tar \
+            ratchet-server/build/rrd \
+            ratchet-server/build/tools/rr_certgen \
+            ratchet-server/build/src/cli/rr_topic \
+            ratchet-server/build/src/cli/rr_acl \
+            ratchet-server/build/src/client/librr_client.so \
+            ratchet-server/build/src/client/librr_client.so.*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ratchet-server
+          path: ratchet-server.tar
+          retention-days: 1
+
+  integration:
+    name: integration tests (Python ${{ matrix.python }})
+    needs: server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Same Debian as the server build, so librr_client finds the OpenSSL it was linked against.
+    container: python:${{ matrix.python }}-slim-trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - name: Install packages
+        # openssl makes the test CAs.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends openssl
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ratchet-server
+
+      - name: Unpack ratchet-server
+        # A missing file would fail every test far from the cause: check first.
+        run: |
+          tar -xf ratchet-server.tar
+          test -x ratchet-server/build/rrd
+          test -x ratchet-server/build/tools/rr_certgen
+          test -x ratchet-server/build/src/cli/rr_topic
+          test -x ratchet-server/build/src/cli/rr_acl
+          test -f ratchet-server/build/src/client/librr_client.so
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --group dev
+
+      - name: pytest
+        env:
+          RATCHET_SERVER_BUILD: ${{ github.workspace }}/ratchet-server/build
+          RATCHET_TESTS_STRICT: "1"
+        run: pytest tests/integration --basetemp="$RUNNER_TEMP/pytest"
+
+      - name: Show the server logs
+        if: failure()
+        run: |
+          find "$RUNNER_TEMP/pytest" \( -name rrd.log -o -name rrd.out \) -print \
+            -exec cat {} \; 2>/dev/null || true
+
   client-changes:
     name: client changes
     runs-on: ubuntu-latest
@@ -165,7 +280,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [lint, unit, layout, client-changes]
+    needs: [lint, unit, layout, server, integration, client-changes]
     runs-on: ubuntu-latest
     steps:
       - name: Fail when a job failed, was canceled or was skipped

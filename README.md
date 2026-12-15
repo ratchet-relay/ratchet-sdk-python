@@ -104,7 +104,7 @@ makes a new one.
 | `ratchetrelay.LibraryError` | `librr_client` was not found, or is a version the SDK cannot use. |
 | `ratchetrelay.ConnectionFailedError` | No connection, or no reply: the outcome is unknown. |
 | `ratchetrelay.RequestTimeoutError` | No reply within the timeout (a `ConnectionFailedError`). |
-| `ratchetrelay.TlsError` | TLS failed, or the server's identity did not match. |
+| `ratchetrelay.TlsError` | TLS failed, or the server's identity did not match. A client certificate the server refuses shows as `ConnectionFailedError` for now (ratchet-server issue 265). |
 | `ratchetrelay.ServerError` | The server refused. `code` says why. |
 | `ratchetrelay.StaleVersionError` | The topic or the ACL table changed since it was read. |
 | `ratchetrelay.RejectedError` | An extension of the topic refused the message. |
@@ -148,9 +148,11 @@ The unit tests need nothing more. The others need parts of a server at the commi
   PKG_CONFIG_PATH=/path/to/prefix/lib/pkgconfig .venv/bin/pytest tests/layout
   ```
 
-- The integration tests (`tests/integration`, being written) start a local server, so they need a
-  build folder with the targets `rr_client`, `rrd` and `rr_topic` built. They also load
-  `librr_client` from that build, so the library and the server always match:
+- The integration tests (`tests/integration`) start local servers on free ports of `127.0.0.1`,
+  each in a temporary folder with its own CAs and certificates, so they need a build folder with
+  the targets `rr_client`, `rrd`, `rr_topic` and `rr_acl` built, and `openssl` on the `PATH`. They
+  load `librr_client` from that build, so the library and the server always match, unless
+  `RATCHET_LIBRR_CLIENT` names another file:
 
   ```sh
   RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
