@@ -110,8 +110,8 @@ from ratchetrelay import Retention, TopicChange, TopicOptions
 
 topics = client.admin.topics
 info = topics.create("orders", TopicOptions(partitions=1, retention=timedelta(days=7)))
-topics.get("orders")         # a TopicInfo, or None
-topics.list("ord*")          # every topic whose name starts with "ord"
+topics.get("orders")  # a TopicInfo, or None
+topics.list("ord*")  # every topic whose name starts with "ord"
 
 # A change names the settings version it was based on. A change that takes something away (here a
 # finite retention after for ever would) needs confirm_reduction=True.
