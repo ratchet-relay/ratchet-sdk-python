@@ -22,7 +22,9 @@ at the start of a session read `TODO.md` (the state of the work and what comes n
 - `tests/layout/`: compiles a C program against `rr_client.h` and compares every struct size,
   offset and constant with `_native/types.py`.
 - `tests/integration/`: a real `rrd` and `librr_client` from `RATCHET_SERVER_BUILD`.
-- `.github/ratchet-server.ref`: the server commit CI builds and tests against.
+- `.github/ratchet-server.ref`: the server commit CI builds and tests against. The "Bump
+  ratchet-server" workflow moves it to the server's main in a pull request of its own, which merges
+  by itself when CI passes.
   `.github/client-changes.reviewed`: the newest `CLIENT-CHANGES.md` entry the SDK has dealt with.
 
 ## Working rules

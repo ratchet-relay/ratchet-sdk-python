@@ -1,0 +1,254 @@
+# Opens (or updates) one pull request that moves .github/ratchet-server.ref to the server's main.
+# The server repo sends repository_dispatch "ratchet-server-pushed" on every push to main to the
+# clients its notify-sdk.yml lists; this can also be run by hand. The pull request goes through CI,
+# which checks the ctypes structs against that commit's rr_client.h and runs the integration tests
+# against a build of it, so a server change that breaks the SDK does not land.
+#
+# It gets over a GitHub failure by itself. Every call to GitHub is tried three times. And it runs
+# every hour: a run reads the server's main itself, so the scheduled run opens the pull request
+# that a failed run or a lost dispatch left missing. The scheduled run only fills gaps: when the
+# bump branch already holds the server's newest commit and its pull request is open, it leaves
+# them alone. Rebuilding the branch every hour would run the checks of a bump that is red for a
+# real reason again and again. GitHub turns a schedule off after 60 days without activity in the
+# repository: turn it on again on the workflow's page.
+#
+# The pull request merges by itself: each run turns auto-merge on, so it enters the merge queue when
+# its required check passes. A bump that needs work in the SDK stays open: the "client changes"
+# check of CI fails until .github/client-changes.reviewed moves, in a pull request of its own, and
+# "struct layout" fails while _native/types.py differs from rr_client.h. A server entry marked
+# plain "Impact: none." does not hold a bump back. A bump over a rewritten server history is left
+# for a person to merge.
+#
+# A failure of this workflow itself (before any pull request exists, so no check reports it) opens
+# an issue labelled server-bump in this repo: "report" runs after "bump" with only issues: write.
+# While such an issue is open, a later failure comments on it instead of opening another (a
+# scheduled run does not: it would comment every hour), and the next bump run that passes closes
+# it. A canceled run reports nothing.
+name: Bump ratchet-server
+
+on:
+  repository_dispatch:
+    types: [ratchet-server-pushed]
+  # Off the full hour, when GitHub starts scheduled runs late.
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-bump
+  cancel-in-progress: false
+
+env:
+  BRANCH: bot/ratchet-server
+  REF_FILE: .github/ratchet-server.ref
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          # Not github.token: a pull request it pushes or opens starts no workflow, so the
+          # required check would never run.
+          token: ${{ secrets.RATCHET_CI_TOKEN }}
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.RATCHET_CI_TOKEN }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # GitHub answers a call with a 500 or a 504 now and then: try each call three times, 20
+          # and then 40 seconds apart. Only the output of the try that passed is passed on: gh
+          # prints the error body of a failed call on stdout, where the caller reads a value. The
+          # warning goes to stderr for the same reason.
+          retry() {
+            local try out
+            for try in 1 2 3; do
+              if out=$("$@"); then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              if [ "$try" -lt 3 ]; then
+                echo "::warning::try $try of 3 failed: $1 $2 $3" >&2
+                sleep $((try * 20))
+              fi
+            done
+            return 1
+          }
+
+          old=$(tr -d '[:space:]' < "$REF_FILE")
+          # Read main now rather than trusting the payload: dispatches can arrive out of order.
+          new=$(retry gh api repos/ratchet-relay/ratchet-server/commits/main --jq .sha)
+          if [[ "$old" == "$new" ]]; then
+            echo "::notice::already at ratchet-server ${new:0:7}"
+            exit 0
+          fi
+
+          # The scheduled run only fills gaps. With no bump branch gh prints an error body, which
+          # equals no commit, so the run goes on.
+          if [[ "$EVENT" == schedule ]]; then
+            number=$(retry gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+            pushed=$(gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$GITHUB_REPOSITORY/contents/$REF_FILE?ref=$BRANCH" 2>/dev/null | tr -d '[:space:]')
+            if [[ -n "$number" && "$pushed" == "$new" ]]; then
+              echo "::notice::bump pull request $number is open for ratchet-server ${new:0:7}"
+              exit 0
+            fi
+          fi
+
+          # Prints the comparison, or nothing when GitHub has none (a 404): a rewritten server
+          # history leaves the old ref with no common ancestor. Any other failure fails, so it is
+          # tried again and does not pass as a rewritten history.
+          compare_commits() {
+            if gh api "repos/ratchet-relay/ratchet-server/compare/$old...$new" 2> "$RUNNER_TEMP/compare.err"; then
+              return 0
+            fi
+            cat "$RUNNER_TEMP/compare.err" >&2
+            grep -q 'HTTP 404' "$RUNNER_TEMP/compare.err"
+          }
+
+          compare=$(retry compare_commits)
+          if jq -e .commits <<< "$compare" > /dev/null 2>&1; then
+            # A "#65" in a server commit title would link to issue or pull request 65 of this
+            # repository: make it a link to the server's. /issues/N also finds a pull request.
+            commits=$(jq -r --arg url https://github.com/ratchet-relay/ratchet-server/issues '
+              .commits[]
+              | (.commit.message | split("\n")[0]
+                 | gsub("(?<![A-Za-z0-9])#(?<n>[0-9]+)"; "[\(.n)](\($url)/\(.n))")) as $title
+              | "- `\(.sha[0:7])` \($title)"' <<< "$compare")
+            # The SDK copies this header's structs and constants: a change to it is the one to read.
+            if jq -e '.files[]? | select(.filename == "include/ratchet/client/rr_client.h")' <<< "$compare" > /dev/null; then
+              changes='**`rr_client.h` changed**: this merges by itself unless `CLIENT-CHANGES.md` has an entry newer than `.github/client-changes.reviewed` that is not marked plain `Impact: none.`, or a struct or constant no longer matches `src/ratchetrelay/_native/types.py`; then the client changes or struct layout check fails until the SDK work is done. Check `SUPPORTED_VERSION` in `src/ratchetrelay/_native/library.py` with that work.'
+            else
+              changes='`rr_client.h` did not change.'
+            fi
+            merge='Auto-merge is on: this enters the merge queue when its check passes.'
+            auto=true
+          else
+            commits="- none listed: \`${old:0:7}\` is not an ancestor of \`${new:0:7}\` (history rewritten?)"
+            changes='**The server history was rewritten**: compare `include/ratchet/client/rr_client.h` by hand.'
+            merge='Auto-merge is off: merge this by hand after that comparison.'
+            auto=false
+          fi
+          title="Build and test against ratchet-server ${new:0:7}"
+          body=$(printf '%s\n\n%s\n\n%s\n\n%s\n\n%s\n' \
+            "Moves \`$REF_FILE\` from \`${old:0:7}\` to \`${new:0:7}\` ([compare](https://github.com/ratchet-relay/ratchet-server/compare/$old...$new))." \
+            "$changes" \
+            "$merge Do not commit on this branch: every run rebuilds it from main and force-pushes. If a check fails, do the work in a pull request of its own that also moves \`$REF_FILE\` (and \`.github/client-changes.reviewed\`), then close this one." \
+            "Server commits:" \
+            "$commits")
+
+          printf '%s\n' "$new" > "$REF_FILE"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -C "$BRANCH"
+          git commit -am "$title"
+          retry git push --force origin "$BRANCH"
+
+          # One unit: a create that failed after GitHub made the pull request is an edit at the
+          # next try.
+          open_or_edit() {
+            local number
+            number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty') || return 1
+            if [[ -n "$number" ]]; then
+              gh pr edit "$number" --title "$title" --body "$body"
+            else
+              gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"
+            fi
+          }
+
+          retry open_or_edit
+
+          # On every run, not only when the pull request is new: a force-push can turn auto-merge
+          # off. The merge queue sets the method; --squash is what gh needs to run unattended.
+          if [[ "$auto" == true ]]; then
+            retry gh pr merge "$BRANCH" --auto --squash
+          else
+            gh pr merge "$BRANCH" --disable-auto || true
+          fi
+
+  report:
+    name: report the bump on an issue
+    needs: bump
+    if: ${{ always() && (needs.bump.result == 'failure' || needs.bump.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, comment on or close the server-bump issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.bump.result }}
+          EVENT: ${{ github.event_name }}
+          SERVER_SHA: ${{ github.event.client_payload.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # GitHub answers a call with a 500 or a 504 now and then: try each call three times, 20
+          # and then 40 seconds apart. Only the output of the try that passed is passed on: gh
+          # prints the error body of a failed call on stdout, where the caller reads a value. The
+          # warning goes to stderr for the same reason.
+          retry() {
+            local try out
+            for try in 1 2 3; do
+              if out=$("$@"); then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              if [ "$try" -lt 3 ]; then
+                echo "::warning::try $try of 3 failed: $1 $2 $3" >&2
+                sleep $((try * 20))
+              fi
+            done
+            return 1
+          }
+
+          label=server-bump
+
+          if [ "$RESULT" = success ]; then
+            open=$(retry gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
+            if [ -n "$open" ]; then
+              retry gh issue close "$open" --comment "A later bump run passed: $RUN_URL"
+            fi
+
+            exit 0
+          fi
+
+          if [ -n "$SERVER_SHA" ]; then
+            server="\`$SERVER_SHA\` (from the server's dispatch)"
+          else
+            server="none in the event ($EVENT): the run reads the server's main itself"
+          fi
+
+          {
+            echo "**Bump ratchet-server failed**: the bump pull request may be missing or out of date."
+            echo
+            echo "Server commit: $server"
+            echo
+            echo "Run: $RUN_URL"
+          } > report.md
+
+          # One unit, with the list read again: a create that failed after GitHub made the issue
+          # is a comment at the next try. A scheduled run does not comment: it would every hour
+          # while the cause lasts, and the issue is already open.
+          comment_or_create() {
+            local open
+            open=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty') || return 1
+            if [ -n "$open" ]; then
+              if [ "$EVENT" != schedule ]; then
+                gh issue comment "$open" --body-file report.md
+              fi
+            else
+              gh label create "$label" --color D93F0B --force \
+                --description "A Bump ratchet-server run failed" || return 1
+              gh issue create --title "Server bump failed" --label "$label" --body-file report.md
+            fi
+          }
+
+          retry comment_or_create
