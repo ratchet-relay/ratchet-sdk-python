@@ -50,7 +50,10 @@ cmake -S ratchet-server -B ratchet-server/build -DCMAKE_BUILD_TYPE=Release
 cmake --build ratchet-server/build --target rr_client
 ```
 
-Then install it with `cmake --install`, or name the built file in `RATCHET_LIBRR_CLIENT`:
+Then install it with `cmake --install`, which also installs its pkg-config file `librr_client.pc`.
+When it goes to a prefix the system does not search, such as `/opt/homebrew` on macOS, the SDK finds
+it through `pkg-config`; add `<prefix>/lib/pkgconfig` to `PKG_CONFIG_PATH` if `pkg-config` does
+not look there. Or skip the install and name the built file in `RATCHET_LIBRR_CLIENT`:
 
 ```sh
 export RATCHET_LIBRR_CLIENT=$PWD/ratchet-server/build/src/client/librr_client.so   # .dylib on macOS
