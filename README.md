@@ -145,7 +145,9 @@ folder of a ratchet-server checkout at the commit in `.github/ratchet-server.ref
 RATCHET_SERVER_BUILD=/path/to/ratchet-server/build .venv/bin/pytest
 ```
 
-Without it, those tests are skipped. With `RATCHET_TESTS_STRICT=1`, as in CI, they fail instead.
+The layout test needs only the header `rr_client.h`: it takes it from `RATCHET_INCLUDE_DIR`, from
+the source of `RATCHET_SERVER_BUILD`, or from `pkg-config`. Without them, those tests are skipped.
+With `RATCHET_TESTS_STRICT=1`, as in CI, they fail instead.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 

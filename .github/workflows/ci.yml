@@ -5,13 +5,17 @@
 #   target.
 # - "unit tests" runs tests/unit on each supported Python. Those tests need no librr_client and no
 #   server.
+# - "struct layout" compiles a C program against rr_client.h of the server commit in
+#   .github/ratchet-server.ref and compares every struct size, field offset and constant with
+#   src/ratchetrelay/_native/types.py. It needs only the header, not a build. Strict: a skipped
+#   test fails.
 # - "client changes" compares CLIENT-CHANGES.md of the server commit in .github/ratchet-server.ref
 #   with .github/client-changes.reviewed and fails while the server lists a change that the SDK has
 #   not dealt with. A newer entry marked plain "Impact: none." passes and is only listed in the
 #   log; "optional", "required", a conditional "none for ..." and a missing impact line still fail.
 #
 # Still to come: a job that builds rrd and librr_client at that commit (on Debian trixie, for
-# OpenSSL 3.5) and runs the layout and integration tests against them, with skipped tests failing.
+# OpenSSL 3.5) and runs the integration tests against them, with skipped tests failing.
 #
 # Make only "CI result" a required check (with "Require merge queue" on main): it passes when every
 # job passed, and its name is the same for a pull request and for the queue.
@@ -88,6 +92,40 @@ jobs:
       - name: pytest
         run: pytest tests/unit
 
+  layout:
+    name: struct layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the server commit
+        id: ref
+        run: echo "sha=$(tr -d '[:space:]' < .github/ratchet-server.ref)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ratchet-relay/ratchet-server
+          ref: ${{ steps.ref.outputs.sha }}
+          path: ratchet-server
+          sparse-checkout: include/ratchet/client
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --group dev
+
+      - name: pytest
+        env:
+          RATCHET_INCLUDE_DIR: ${{ github.workspace }}/ratchet-server/include
+          RATCHET_TESTS_STRICT: "1"
+        run: pytest tests/layout
+
   client-changes:
     name: client changes
     runs-on: ubuntu-latest
@@ -127,7 +165,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [lint, unit, client-changes]
+    needs: [lint, unit, layout, client-changes]
     runs-on: ubuntu-latest
     steps:
       - name: Fail when a job failed, was canceled or was skipped
