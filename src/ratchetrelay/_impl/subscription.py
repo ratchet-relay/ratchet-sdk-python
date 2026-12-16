@@ -25,7 +25,7 @@ from ..errors import (
     ServerError,
     SubscriptionEndedError,
 )
-from ..messaging import Batch, IncomingMessage, MessageId
+from ..messaging import Batch, IncomingMessage, MessageId, Seek
 
 if TYPE_CHECKING:
     from .._native.library import MessageCopy, Native
@@ -43,6 +43,22 @@ _LATER = frozenset(
 # Failures that leave the consumer closed: the next rrc_consumer_next reconnects. Calling it again
 # repeats nothing, since the messages that were not acknowledged come again.
 _LOST = frozenset({t.RRC_ERR_IO, t.RRC_ERR_TIMEOUT, t.RRC_ERR_REDIRECTS})
+_SEEK_KINDS = {
+    "sequence": t.RRC_SEEK_SEQUENCE,
+    "earliest": t.RRC_SEEK_EARLIEST,
+    "latest": t.RRC_SEEK_LATEST,
+    "time": t.RRC_SEEK_TIME,
+}
+# A seek right after an open or a reconnect is refused with BAD_REQUEST until the server has made
+# the new consumer the active one of its name: a few milliseconds on one node. Until the consumer
+# shows that it is active (a batch or a seek taken), such a refusal is tried again for this long,
+# as the PHP extension does. Its waits are shorter than the retry policy's.
+_SEEK_SETTLE = 1.0
+_SETTLE_FIRST_WAIT = 0.005
+_SETTLE_MAX_WAIT = 0.1
+# The time a seek gives rrc_consumer_next to reconnect. A round tries only its first node once its
+# time is up, so 0 would never move past the node that served last; a batch that comes is dropped.
+_RECONNECT_STEP = 0.1
 
 # The tests replace these.
 _clock = time.monotonic
@@ -114,7 +130,14 @@ class Consumer:
         self._finalizer = weakref.finalize(self, self._handle.close)
         self._closed = False
         self._ended: SubscriptionEndedError | None = None
+        self._timeout = client._timeout
+        # rrc_consumer_reconnects when last read, when the consumer was opened or last
+        # reconnected, and whether it has shown since that it is the active consumer of its name.
+        self._reconnects = 0
+        self._opened_at = 0.0
+        self._active = False
         self._open(client, raw_topic, raw_name, copts)
+        self._opened_at = _clock()
 
     @property
     def closed(self) -> bool:
@@ -206,6 +229,16 @@ class Consumer:
 
         return error
 
+    def _note_reconnects(self, consumer: int) -> None:
+        """After rrc_consumer_next: a reconnect inside it made a new consumer on the server, which
+        is not the active one until it shows it."""
+        reconnects = self._native.consumer_reconnects(consumer)
+
+        if reconnects != self._reconnects:
+            self._reconnects = reconnects
+            self._opened_at = _clock()
+            self._active = False
+
     def _usable(self) -> int:
         """The consumer handle, or raises when the subscription is closed or ended."""
         if self._closed:
@@ -238,6 +271,8 @@ class Consumer:
 
                 consumer = self._usable()
                 rc, c, copies = self._native.consumer_next(consumer, int(step * 1000))
+                self._note_reconnects(consumer)
+                self._active = self._active or bool(copies)
                 error = None if rc == t.RRC_OK else self._call_error(consumer, rc, "poll")
 
             if error is None:
@@ -261,6 +296,75 @@ class Consumer:
 
             _sleep(pause)
             wait = min(wait * 2, _retry.MAX_WAIT)
+
+    def seek(self, position: Seek) -> int:
+        """rrc_consumer_seek, within the client's timeout: after BUSY or NO_LEADER it waits and
+        seeks again (it sets an absolute place, so that is safe); after a lost connection it
+        reconnects through rrc_consumer_next first; BAD_REQUEST while the consumer settles."""
+        kind = _SEEK_KINDS[position._kind]
+        deadline = _clock() + self._timeout
+        wait = _retry.FIRST_WAIT
+        settle_wait = _SETTLE_FIRST_WAIT
+        reconnect = False
+
+        while True:
+            settling = False
+            dialed = reconnect
+
+            with self._lock:
+                consumer = self._usable()
+
+                if dialed:
+                    step = max(0.0, min(_RECONNECT_STEP, deadline - _clock()))
+                    rc, _, copies = self._native.consumer_next(consumer, int(step * 1000))
+                    self._note_reconnects(consumer)
+                    # The batch is dropped: the seek moves past it, and it is not acknowledged.
+                    self._active = self._active or bool(copies)
+                    error = None if rc == t.RRC_OK else self._call_error(consumer, rc, "seek")
+                    reconnect = error is not None
+
+                    if error is not None and not (
+                        rc in _LOST or (isinstance(error, RatchetError) and _later(error))
+                    ):
+                        raise error
+                else:
+                    rc, cursor = self._native.consumer_seek(consumer, kind, position._value)
+
+                    if rc == t.RRC_OK:
+                        self._active = True
+                        return cursor
+
+                    error = self._call_error(consumer, rc, "seek")
+                    settling = (
+                        isinstance(error, ServerError)
+                        and error.code == ErrorCode.BAD_REQUEST
+                        and not self._active
+                        and _clock() < self._opened_at + _SEEK_SETTLE
+                    )
+                    # STOPPING and NOT_ACCEPTING close the connection; IO: it was closed.
+                    reconnect = rc in (t.RRC_ERR_IO, t.RRC_ERR_REDIRECTS) or (
+                        isinstance(error, ServerError)
+                        and error.code in (ErrorCode.STOPPING, ErrorCode.NOT_ACCEPTING)
+                    )
+
+            # A connection the seek found closed is dialed at once; a failed dial waits.
+            if error is None or (reconnect and not dialed):
+                continue
+
+            if settling:
+                pause = max(0.0, min(settle_wait, self._opened_at + _SEEK_SETTLE - _clock()))
+                settle_wait = min(settle_wait * 2, _SETTLE_MAX_WAIT)
+            elif reconnect or (isinstance(error, RatchetError) and _later(error)):
+                pause = wait * (1 + _retry.JITTER * _jitter())
+                wait = min(wait * 2, _retry.MAX_WAIT)
+            else:
+                # A timeout: the place is not known. Any other refusal is for the caller.
+                raise error
+
+            if _clock() + pause >= deadline:
+                raise error
+
+            _sleep(pause)
 
     def ack(self, c: t.Batch, sequence: int | None) -> None:
         with self._lock:
