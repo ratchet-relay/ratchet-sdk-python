@@ -65,6 +65,34 @@ RRC_START_RESUME = 0
 RRC_START_EARLIEST = 1
 RRC_START_LATEST = 2
 RRC_CONSUMER_NODES_MAX = 16
+
+# Health: the states of rrc_health and of a node row, and the reason bits.
+RRC_HEALTH_OK = 0
+RRC_HEALTH_DEGRADED = 1
+RRC_HEALTH_UNHEALTHY = 2
+RRC_HEALTH_UNKNOWN = 255
+RRC_HEALTH_EXT_MISSING = 1
+RRC_HEALTH_APPLY_STOPPED = 2
+RRC_HEALTH_GROUP_NOT_OPEN = 4
+RRC_HEALTH_CLUSTER_HELD_OUT = 8
+RRC_HEALTH_LOG_FULL = 16
+RRC_NODE_REPORT_NONE = 0xFFFF_FFFF
+
+# Data groups. The group names RRC_GROUP_CLUSTER_NAME ("cluster") and RRC_GROUP_DEFAULT_NAME
+# ("default") are strings, which the layout test cannot print: not copied.
+RRC_ZONE_MAX = 64
+RRC_TAGS_MAX = 8
+RRC_TAG_MAX = 32
+
+# The ranges of the cluster settings.
+RRC_MAX_FRAME_BYTES_MIN = 65536
+RRC_MAX_FRAME_BYTES_MAX = 8388608
+RRC_MAX_INFLIGHT_APPENDS_MIN = 1
+RRC_MAX_INFLIGHT_APPENDS_MAX = 1024
+RRC_MIN_VOTERS_MIN = 2
+RRC_MIN_VOTERS_MAX = 5
+RRC_MAX_GROUPS_MIN = 1
+RRC_MAX_GROUPS_MAX = 256
 RRC_CONSUMER_KEEPALIVE_MIN_MS = 100
 RRC_CONSUMER_KEEPALIVE_MAX_MS = 3_600_000
 
@@ -313,6 +341,53 @@ class Batch(ctypes.Structure):
     )
 
 
+class Node(ctypes.Structure):
+    _fields_ = (
+        ("id", ctypes.c_int32),
+        ("voting", ctypes.c_int),
+        ("leader", ctypes.c_int),
+        ("self", ctypes.c_int),
+        ("read_only", ctypes.c_int),
+        ("founded", ctypes.c_int),
+        ("group_not_open", ctypes.c_int),
+        ("state", ctypes.c_int),
+        ("reasons", ctypes.c_uint32),
+        ("report_age_ms", ctypes.c_uint32),
+        ("port", ctypes.c_uint16),
+        ("host", ctypes.c_char * (RRC_NODE_HOST_MAX + 1)),
+    )
+
+
+class Group(ctypes.Structure):
+    _fields_ = (
+        ("name", ctypes.c_char * (RRC_TOPIC_NAME_MAX + 1)),
+        ("is_cluster", ctypes.c_int),
+        ("is_default", ctypes.c_int),
+        ("degraded", ctypes.c_int),
+        ("transferring", ctypes.c_int),
+        ("hosted", ctypes.c_int),
+        ("leader_id", ctypes.c_int32),
+        ("leader_port", ctypes.c_uint16),
+        ("leader_host", ctypes.c_char * (RRC_NODE_HOST_MAX + 1)),
+        ("topic_count", ctypes.c_uint32),
+        ("txlog_bytes", ctypes.c_uint64),
+        ("zone", ctypes.c_char * (RRC_ZONE_MAX + 1)),
+        ("tag_count", ctypes.c_size_t),
+        ("tags", (ctypes.c_char * (RRC_TAG_MAX + 1)) * RRC_TAGS_MAX),
+        ("member_count", ctypes.c_size_t),
+        ("members", ctypes.POINTER(Node)),
+    )
+
+
+class ClusterSettings(ctypes.Structure):
+    _fields_ = (
+        ("max_frame_bytes", ctypes.c_uint64),
+        ("max_inflight_appends", ctypes.c_uint64),
+        ("min_voters", ctypes.c_uint64),
+        ("max_groups", ctypes.c_uint64),
+    )
+
+
 # The C name of each struct copied here, for the layout test and the size check at load.
 STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_options_t": Options,
@@ -335,4 +410,7 @@ STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_consumer_options_t": ConsumerOptions,
     "rrc_message_t": ConsumedMessage,
     "rrc_batch_t": Batch,
+    "rrc_node_t": Node,
+    "rrc_group_t": Group,
+    "rrc_cluster_settings_t": ClusterSettings,
 }

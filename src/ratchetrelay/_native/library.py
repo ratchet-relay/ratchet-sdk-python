@@ -155,6 +155,15 @@ class MessageCopy:
     txn_last: bool
 
 
+@dataclass(frozen=True, slots=True)
+class GroupCopy:
+    """A data group and its member rows, copied out of the library's block. The copy's members
+    pointer is not valid: the rows are in members."""
+
+    group: t.Group
+    members: list[t.Node]
+
+
 def _text(raw: bytes | None) -> str:
     return "" if raw is None else raw.decode("utf-8", "replace")
 
@@ -264,6 +273,7 @@ class Native:
         )
         self._bind_admin(bind, c_conn)
         self._bind_consumer(bind)
+        self._bind_cluster(bind, c_conn)
 
     def _bind_admin(self, bind: Any, c_conn: Any) -> None:
         """The ACL, extension change and sample calls."""
@@ -307,6 +317,32 @@ class Native:
             ctypes.c_int,
         )
         self._sample_free = bind("rrc_sample_free", (ctypes.POINTER(t.Sample),), None)
+
+    def _bind_cluster(self, bind: Any, c_conn: Any) -> None:
+        """The cluster calls."""
+        self._health = bind(
+            "rrc_health",
+            (c_conn, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint32)),
+            ctypes.c_int,
+        )
+        self._node_list = bind(
+            "rrc_node_list",
+            (c_conn, ctypes.POINTER(ctypes.POINTER(t.Node)), ctypes.POINTER(ctypes.c_size_t)),
+            ctypes.c_int,
+        )
+        self._node_free = bind("rrc_node_free", (ctypes.POINTER(t.Node),), None)
+        self._group_list = bind(
+            "rrc_group_list",
+            (c_conn, ctypes.POINTER(ctypes.POINTER(t.Group)), ctypes.POINTER(ctypes.c_size_t)),
+            ctypes.c_int,
+        )
+        self._group_free = bind("rrc_group_free", (ctypes.POINTER(t.Group),), None)
+        self._cluster_settings = bind(
+            "rrc_cluster_settings", (c_conn, ctypes.POINTER(t.ClusterSettings)), ctypes.c_int
+        )
+        self._cluster_settings_default = bind(
+            "rrc_cluster_settings_default", (ctypes.POINTER(t.ClusterSettings),), None
+        )
 
     def _bind_consumer(self, bind: Any) -> None:
         """The consumer calls."""
@@ -516,6 +552,62 @@ class Native:
             )
         finally:
             self._sample_free(ctypes.byref(out))
+
+    def health(self, conn: int) -> tuple[int, int, int]:
+        """(status, state, reason bits) of the node of this connection."""
+        state = ctypes.c_int(0)
+        reasons = ctypes.c_uint32(0)
+        rc = int(self._health(conn, ctypes.byref(state), ctypes.byref(reasons)))
+        return rc, int(state.value), int(reasons.value)
+
+    def node_list(self, conn: int) -> tuple[int, list[t.Node]]:
+        """(status, a copy of each node row). The library's array is freed before this returns."""
+        nodes = ctypes.POINTER(t.Node)()
+        count = ctypes.c_size_t(0)
+        rc = int(self._node_list(conn, ctypes.byref(nodes), ctypes.byref(count)))
+
+        try:
+            if rc != t.RRC_OK or not nodes:
+                return rc, []
+
+            return rc, [t.Node.from_buffer_copy(nodes[i]) for i in range(count.value)]
+        finally:
+            self._node_free(nodes)
+
+    def group_list(self, conn: int) -> tuple[int, list[GroupCopy]]:
+        """(status, a copy of each group with its members). The library's block is freed before
+        this returns."""
+        groups = ctypes.POINTER(t.Group)()
+        count = ctypes.c_size_t(0)
+        rc = int(self._group_list(conn, ctypes.byref(groups), ctypes.byref(count)))
+
+        try:
+            if rc != t.RRC_OK or not groups:
+                return rc, []
+
+            copies = []
+
+            for i in range(count.value):
+                group = groups[i]
+                members = group.members
+                rows = [t.Node.from_buffer_copy(members[j]) for j in range(group.member_count)]
+                copy = t.Group.from_buffer_copy(group)
+                copy.members = None
+                copies.append(GroupCopy(copy, rows))
+
+            return rc, copies
+        finally:
+            self._group_free(groups)
+
+    def cluster_settings(self, conn: int) -> tuple[int, t.ClusterSettings]:
+        settings = t.ClusterSettings()
+        rc = int(self._cluster_settings(conn, ctypes.byref(settings)))
+        return rc, settings
+
+    def cluster_settings_default(self) -> t.ClusterSettings:
+        settings = t.ClusterSettings()
+        self._cluster_settings_default(ctypes.byref(settings))
+        return settings
 
     def consumer_open(
         self, options: t.Options, topic: bytes, name: bytes, copts: t.ConsumerOptions
