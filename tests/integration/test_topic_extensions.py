@@ -12,8 +12,8 @@ from ratchetrelay import (
     Client,
     ErrorCode,
     ExtensionChange,
-    Message,
     MessageId,
+    OutgoingMessage,
     ServerError,
     StaleVersionError,
     TopicOptions,
@@ -101,7 +101,7 @@ def test_sample(client: Client) -> None:
     assert topics.sample("py-ext-sample") is None
 
     before = datetime.now(timezone.utc) - timedelta(seconds=5)
-    message = Message(MessageId.random(), b"x" * 300)
+    message = OutgoingMessage(MessageId.random(), b"x" * 300)
     client.send("py-ext-sample", message)
 
     sampled = topics.sample("py-ext-sample")

@@ -10,9 +10,9 @@ from ratchetrelay import (
     Client,
     ConnectionFailedError,
     ErrorCode,
-    Message,
     MessageId,
     NodeAddress,
+    OutgoingMessage,
     PublishResult,
     ServerError,
     TlsConfig,
@@ -22,8 +22,8 @@ from ratchetrelay._native import types as t
 from tests.unit.fake_native import IDENTITY, FakeNative
 
 
-def _message(value: bytes = b"v") -> Message:
-    return Message(MessageId.from_parts("m"), value)
+def _message(value: bytes = b"v") -> OutgoingMessage:
+    return OutgoingMessage(MessageId.from_parts("m"), value)
 
 
 # Arguments are checked before the library is loaded.

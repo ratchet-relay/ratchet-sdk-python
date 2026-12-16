@@ -119,7 +119,7 @@ class MessageId:
 
 
 @dataclass(frozen=True, slots=True)
-class Message:
+class OutgoingMessage:
     """A message to publish: its id and its value. The value is kept as given, not copied."""
 
     id: MessageId
@@ -159,7 +159,7 @@ class Start(enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class Delivery:
+class IncomingMessage:
     """A message as a subscription delivers it. The value is copied out of the library once, when
     the batch arrives."""
 
@@ -201,26 +201,28 @@ class Batch:
     ack() then sends nothing, and its messages come again or the seek moved past them.
     """
 
-    __slots__ = ("_c", "_consumer", "deliveries")
+    __slots__ = ("_c", "_consumer", "messages")
 
-    def __init__(self, consumer: Consumer, c: t.Batch, deliveries: tuple[Delivery, ...]) -> None:
+    def __init__(
+        self, consumer: Consumer, c: t.Batch, messages: tuple[IncomingMessage, ...]
+    ) -> None:
         self._consumer = consumer
         self._c = c
-        self.deliveries = deliveries
+        self.messages = messages
 
     @property
     def first_sequence(self) -> int:
-        return self.deliveries[0].sequence
+        return self.messages[0].sequence
 
     @property
     def last_sequence(self) -> int:
-        return self.deliveries[-1].sequence
+        return self.messages[-1].sequence
 
     def __len__(self) -> int:
-        return len(self.deliveries)
+        return len(self.messages)
 
-    def __iter__(self) -> Iterator[Delivery]:
-        return iter(self.deliveries)
+    def __iter__(self) -> Iterator[IncomingMessage]:
+        return iter(self.messages)
 
     def __repr__(self) -> str:
         return f"Batch({self.first_sequence}..{self.last_sequence}, {len(self)} messages)"

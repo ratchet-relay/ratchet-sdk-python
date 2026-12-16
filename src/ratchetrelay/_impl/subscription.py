@@ -25,7 +25,7 @@ from ..errors import (
     ServerError,
     SubscriptionEndedError,
 )
-from ..messaging import Batch, Delivery, MessageId
+from ..messaging import Batch, IncomingMessage, MessageId
 
 if TYPE_CHECKING:
     from .._native.library import MessageCopy, Native
@@ -66,8 +66,8 @@ def _later(error: RatchetError) -> bool:
     return isinstance(error, ServerError) and error.code in _LATER
 
 
-def delivery(m: MessageCopy) -> Delivery:
-    return Delivery(
+def incoming(m: MessageCopy) -> IncomingMessage:
+    return IncomingMessage(
         sequence=m.sequence,
         commit_time=_EPOCH + timedelta(microseconds=m.commit_time_us),
         message_id=MessageId(m.message_id),
@@ -242,7 +242,7 @@ class Consumer:
 
             if error is None:
                 if copies:
-                    return Batch(self, c, tuple(delivery(m) for m in copies))
+                    return Batch(self, c, tuple(incoming(m) for m in copies))
 
                 wait = _retry.FIRST_WAIT
 

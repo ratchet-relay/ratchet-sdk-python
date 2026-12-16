@@ -12,8 +12,8 @@ from ratchetrelay import (
     Batch,
     Client,
     ConnectionFailedError,
-    Delivery,
     ErrorCode,
+    IncomingMessage,
     MessageId,
     ProtocolError,
     RequestTimeoutError,
@@ -268,7 +268,7 @@ def test_poll_returns_a_batch(client: Client, native: FakeNative, clock: Clock) 
     assert (batch.first_sequence, batch.last_sequence, len(batch)) == (4, 5, 2)
     first, second = batch
 
-    assert first == Delivery(
+    assert first == IncomingMessage(
         sequence=4,
         commit_time=datetime(2023, 11, 14, 22, 13, 20, 4, tzinfo=timezone.utc),
         message_id=MessageId(bytes([5]) * 16),
@@ -578,7 +578,7 @@ def test_open_timeout_with_no_time_left(native: FakeNative, tls: TlsConfig) -> N
             c.subscribe("t", "n")
 
 
-def test_delivery_checks() -> None:
+def test_incoming_message_checks() -> None:
     good = {
         "sequence": 1,
         "commit_time": datetime.now(timezone.utc),
@@ -589,7 +589,7 @@ def test_delivery_checks() -> None:
         "transaction_start": False,
         "transaction_end": False,
     }
-    Delivery(**good)  # type: ignore[arg-type]
+    IncomingMessage(**good)  # type: ignore[arg-type]
 
     for change in (
         {"sequence": 0},
@@ -598,4 +598,4 @@ def test_delivery_checks() -> None:
         {"value": "text"},
     ):
         with pytest.raises((TypeError, ValueError)):
-            Delivery(**{**good, **change})  # type: ignore[arg-type]
+            IncomingMessage(**{**good, **change})  # type: ignore[arg-type]

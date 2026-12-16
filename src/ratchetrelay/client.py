@@ -17,7 +17,7 @@ from ._native import errors as native_errors
 from ._native import library
 from ._native import types as t
 from .errors import ErrorCode, RequestTimeoutError, ServerError, TlsError
-from .messaging import Message, PublishResult, Start, Subscription
+from .messaging import OutgoingMessage, PublishResult, Start, Subscription
 
 if TYPE_CHECKING:
     from .admin import Admin
@@ -365,7 +365,7 @@ class Client:
 
         return self._request(read, "peer")
 
-    def send(self, topic: str, message: Message) -> PublishResult:
+    def send(self, topic: str, message: OutgoingMessage) -> PublishResult:
         """Publish one message outside a transaction, and wait until it is committed.
 
         Needs publish on the topic. A message whose id the topic already holds is not stored again:
@@ -374,8 +374,8 @@ class Client:
         """
         raw_topic = _check_topic(topic)
 
-        if not isinstance(message, Message):
-            raise TypeError(f"message must be a Message, not {type(message).__name__}")
+        if not isinstance(message, OutgoingMessage):
+            raise TypeError(f"message must be a OutgoingMessage, not {type(message).__name__}")
 
         def publish(conn: int) -> tuple[int, PublishResult]:
             rc, result = self._native.publish(conn, raw_topic, message.id.bytes, message.value)
