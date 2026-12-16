@@ -97,6 +97,13 @@ class FakeNative:
     pings: int = 0
     ping_answers: list[int] = field(default_factory=list)
     reconnect_count: int = 0
+    # Each next pops one entry, when there is one: True makes it a call that reconnected.
+    next_reconnects: list[bool] = field(default_factory=list)
+    # Each seek answers the next entry, (status, server error, cursor), or moves to cursor 0.
+    seeks: list[tuple[int, int]] = field(default_factory=list)
+    seek_answers: list[tuple[int, int, int]] = field(default_factory=list)
+    # The consumer calls in order: "next" and "seek".
+    consumer_calls: list[str] = field(default_factory=list)
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         node = (options.host.decode(), options.port)
@@ -329,6 +336,11 @@ class FakeNative:
     ) -> tuple[int, t.Batch, list[library.MessageCopy]]:
         assert consumer in self.consumers
         self.next_timeouts.append(timeout_ms)
+        self.consumer_calls.append("next")
+
+        if self.next_reconnects and self.next_reconnects.pop(0):
+            self.reconnect_count += 1
+
         rc, server_error, messages = (
             self.next_answers.pop(0) if self.next_answers else (t.RRC_OK, t.RRC_SRV_NONE, [])
         )
@@ -349,6 +361,16 @@ class FakeNative:
         self.acks.append((int(batch.first_sequence), int(batch.last_sequence), sequence))
         rc = self.ack_answers.pop(0) if self.ack_answers else t.RRC_OK
         return rc
+
+    def consumer_seek(self, consumer: int, kind: int, value: int) -> tuple[int, int]:
+        assert consumer in self.consumers
+        self.seeks.append((kind, value))
+        self.consumer_calls.append("seek")
+        rc, server_error, cursor = (
+            self.seek_answers.pop(0) if self.seek_answers else (t.RRC_OK, t.RRC_SRV_NONE, 0)
+        )
+        self.consumer_error = server_error
+        return rc, cursor
 
     def consumer_ping(self, consumer: int) -> int:
         assert consumer in self.consumers

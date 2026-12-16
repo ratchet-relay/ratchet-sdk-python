@@ -24,40 +24,12 @@ from ratchetrelay import (
     TlsConfig,
     TlsError,
 )
-from ratchetrelay._impl import subscription
 from ratchetrelay._native import types as t
+from tests.unit.conftest import Clock
 from tests.unit.fake_native import IDENTITY, FakeNative, message
 
 NODES = ["a:1", "b:2", "c:3"]
 SERVER = t.RRC_ERR_SERVER
-
-
-class Clock:
-    """A test clock: sleeping and waiting in the fake library move it."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-        self.sleeps: list[float] = []
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-    def wait(self, seconds: float) -> None:
-        self.now += seconds
-
-
-@pytest.fixture
-def clock(native: FakeNative, monkeypatch: pytest.MonkeyPatch) -> Clock:
-    c = Clock()
-    monkeypatch.setattr(subscription, "_clock", c)
-    monkeypatch.setattr(subscription, "_sleep", c.sleep)
-    monkeypatch.setattr(subscription, "_jitter", lambda: 0.0)
-    native.waited = c.wait
-    return c
 
 
 @pytest.fixture

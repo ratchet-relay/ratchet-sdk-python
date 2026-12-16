@@ -332,6 +332,11 @@ class Native:
         self._consumer_ack_to = bind(
             "rrc_consumer_ack_to", (c_consumer, p_batch, ctypes.c_uint64), ctypes.c_int
         )
+        self._consumer_seek = bind(
+            "rrc_consumer_seek",
+            (c_consumer, ctypes.c_uint8, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.c_int,
+        )
         self._consumer_ping = bind("rrc_consumer_ping", (c_consumer,), ctypes.c_int)
         self._consumer_reconnects = bind("rrc_consumer_reconnects", (c_consumer,), ctypes.c_int)
         self._consumer_server_error = bind("rrc_consumer_server_error", (c_consumer,), ctypes.c_int)
@@ -571,6 +576,12 @@ class Native:
             return int(self._consumer_ack(consumer, ctypes.byref(batch)))
 
         return int(self._consumer_ack_to(consumer, ctypes.byref(batch), sequence))
+
+    def consumer_seek(self, consumer: int, kind: int, value: int) -> tuple[int, int]:
+        """(status, the sequence the consumer now stands after)."""
+        cursor = ctypes.c_uint64()
+        rc = int(self._consumer_seek(consumer, kind, value, ctypes.byref(cursor)))
+        return rc, int(cursor.value)
 
     def consumer_ping(self, consumer: int) -> int:
         return int(self._consumer_ping(consumer))

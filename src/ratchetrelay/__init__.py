@@ -42,6 +42,7 @@ from .messaging import (
     MessageId,
     OutgoingMessage,
     PublishResult,
+    Seek,
     Start,
     Subscription,
 )
@@ -75,6 +76,7 @@ __all__ = [
     "RequestTimeoutError",
     "Retention",
     "SampledMessage",
+    "Seek",
     "ServerError",
     "ServerLimits",
     "StaleVersionError",

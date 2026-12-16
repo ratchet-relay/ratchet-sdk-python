@@ -8,7 +8,7 @@ import hashlib
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 _ID_BYTES = 16
 # Hashed before the parts in MessageId.from_parts: version 1 of the algorithm.
 _FROM_PARTS_TAG = b"ratchet.message-id.v1"
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 class MessageId:
@@ -156,6 +157,81 @@ class Start(enum.Enum):
 
     LATEST = "latest"
     """After the last message: only new ones come."""
+
+
+_SEEK_KINDS = ("sequence", "earliest", "latest", "time")
+_MAX_SEQUENCE = 2**64 - 1
+
+
+@dataclass(frozen=True, slots=True)
+class Seek:
+    """Where Subscription.seek moves a subscription: the next message it delivers. Made with
+    Seek.earliest(), Seek.latest(), Seek.sequence(n) or Seek.time(when)."""
+
+    _kind: str
+    _value: int = 0
+
+    def __post_init__(self) -> None:
+        if self._kind not in _SEEK_KINDS:
+            raise ValueError(f"a seek is one of {', '.join(_SEEK_KINDS)}, not {self._kind!r}")
+
+        if isinstance(self._value, bool) or not isinstance(self._value, int):
+            raise TypeError(f"a seek value is an int, not {type(self._value).__name__}")
+
+        if self._kind in ("earliest", "latest") and self._value != 0:
+            raise ValueError(f"a seek to the {self._kind} message has no value")
+
+        if self._kind == "sequence" and not 1 <= self._value <= _MAX_SEQUENCE:
+            raise ValueError(f"a topic sequence is 1 to {_MAX_SEQUENCE}, not {self._value}")
+
+        if self._kind == "time" and not 0 <= self._value <= _MAX_SEQUENCE:
+            raise ValueError(f"a seek time is 0 to {_MAX_SEQUENCE} microseconds, not {self._value}")
+
+    @classmethod
+    def earliest(cls) -> Seek:
+        """The first message that the topic still has: retention deleted the ones before it."""
+        return cls("earliest")
+
+    @classmethod
+    def latest(cls) -> Seek:
+        """After the last message: only the messages committed from now on."""
+        return cls("latest")
+
+    @classmethod
+    def sequence(cls, sequence: int) -> Seek:
+        """The message with this sequence, 1 or more. The sequence after the last message is
+        allowed: the next message comes. One further is refused by the server (BAD_REQUEST)."""
+        if isinstance(sequence, bool) or not isinstance(sequence, int):
+            raise TypeError(f"a sequence is an int, not {type(sequence).__name__}")
+
+        return cls("sequence", sequence)
+
+    @classmethod
+    def time(cls, when: datetime) -> Seek:
+        """The first message committed at or after when (an aware datetime, not before 1970),
+        or Seek.latest() when there is none yet."""
+        if not isinstance(when, datetime):
+            raise TypeError(f"a seek time is a datetime, not {type(when).__name__}")
+
+        if when.tzinfo is None or when.utcoffset() is None:
+            raise TypeError("a seek time must be an aware datetime")
+
+        micros = (when - _EPOCH) // timedelta(microseconds=1)
+
+        if micros < 0:
+            raise ValueError(f"a seek time is not before 1970: {when.isoformat()}")
+
+        return cls("time", micros)
+
+    def __repr__(self) -> str:
+        if self._kind == "sequence":
+            return f"Seek.sequence({self._value})"
+
+        if self._kind == "time":
+            when = _EPOCH + timedelta(microseconds=self._value)
+            return f"Seek.time({when.isoformat()})"
+
+        return f"Seek.{self._kind}()"
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +402,25 @@ class Subscription:
         batch = self._consumer.take(stop_when_closed=False)
         assert batch is not None
         return batch
+
+    def seek(self, position: Seek) -> int:
+        """Move the subscription to position and return the sequence it now stands after: the
+        next batch starts with the message after it. The server stores the place for the name, as
+        an acknowledgment does, also when it moves back. Batches from before the seek are not
+        acknowledged any more: their ack() sends nothing.
+
+        Within the client's timeout it seeks again after BUSY or NO_LEADER, and after a lost
+        connection, which it reconnects first. A seek right after the subscription opened or
+        reconnected may be refused with BAD_REQUEST until the server has made it the active
+        consumer of the name: that is tried again for about a second. RequestTimeoutError: it is
+        not known whether the place moved. ServerError with BAD_REQUEST: a sequence past the end,
+        or another subscription of the name is the active one; CURSOR_BEHIND_RETENTION: retention
+        deleted that message. A refusal keeps the subscription usable.
+        """
+        if not isinstance(position, Seek):
+            raise TypeError(f"position must be a Seek, not {type(position).__name__}")
+
+        return self._consumer.seek(position)
 
     def ping(self) -> None:
         """Keep the connection while working on a batch for longer than the server's keepalive.
