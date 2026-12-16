@@ -45,6 +45,26 @@ def message(sequence: int, value: bytes = b"v", **fields: object) -> library.Mes
     return library.MessageCopy(**values)  # type: ignore[arg-type]
 
 
+def node(node_id: int, port: int, **fields: object) -> t.Node:
+    """A node row as the library gives it: voting, OK, reported just now, unless fields say."""
+    row = t.Node(id=node_id, voting=1, state=t.RRC_HEALTH_OK, port=port, host=b"127.0.0.1")
+
+    for name, value in fields.items():
+        setattr(row, name, value)
+
+    return row
+
+
+def group(name: str, members: list[t.Node], **fields: object) -> library.GroupCopy:
+    """A group row with its members, hosted, unless fields say."""
+    row = t.Group(name=name.encode(), hosted=1, member_count=len(members))
+
+    for field_name, value in fields.items():
+        setattr(row, field_name, value)
+
+    return library.GroupCopy(row, members)
+
+
 @dataclass
 class FakeNative:
     """librr_client as the client sees it. A node answers each connect with the next entry of
@@ -104,6 +124,11 @@ class FakeNative:
     seek_answers: list[tuple[int, int, int]] = field(default_factory=list)
     # The consumer calls in order: "next" and "seek".
     consumer_calls: list[str] = field(default_factory=list)
+    # Cluster reads: they answer from topic_answers too and record into calls.
+    node_rows: list[t.Node] = field(default_factory=list)
+    group_rows: list[library.GroupCopy] = field(default_factory=list)
+    health_of: tuple[int, int] = (t.RRC_HEALTH_OK, 0)
+    settings: t.ClusterSettings = field(default_factory=lambda: t.ClusterSettings(262144, 4, 3, 16))
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         node = (options.host.decode(), options.port)
@@ -293,6 +318,25 @@ class FakeNative:
             return rc, None
 
         return rc, self.samples.pop(0) if self.samples else None
+
+    def health(self, conn: int) -> tuple[int, int, int]:
+        rc = self._topic_call("health", conn, b"")
+        return rc, *self.health_of
+
+    def node_list(self, conn: int) -> tuple[int, list[t.Node]]:
+        rc = self._topic_call("node_list", conn, b"")
+        return rc, list(self.node_rows) if rc == t.RRC_OK else []
+
+    def group_list(self, conn: int) -> tuple[int, list[library.GroupCopy]]:
+        rc = self._topic_call("group_list", conn, b"")
+        return rc, list(self.group_rows) if rc == t.RRC_OK else []
+
+    def cluster_settings(self, conn: int) -> tuple[int, t.ClusterSettings]:
+        rc = self._topic_call("cluster_settings", conn, b"")
+        return rc, self.settings
+
+    def cluster_settings_default(self) -> t.ClusterSettings:
+        return t.ClusterSettings(262144, 4, 3, 16)
 
     def consumer_open(
         self, options: t.Options, topic: bytes, name: bytes, copts: t.ConsumerOptions

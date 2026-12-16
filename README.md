@@ -12,8 +12,8 @@ through `ctypes`, and speaks the Ratchet wire protocol over TLS 1.3 with a clien
 - Fully typed (`py.typed`).
 - A blocking API, safe to share between threads.
 
-Built so far: connecting, publishing single messages, subscriptions, and managing topics and ACLs.
-The cluster calls, extension calls and asyncio come next, and transactions once `librr_client` has
+Built so far: connecting, publishing single messages, subscriptions, managing topics and ACLs, and
+reading the cluster. Changing the cluster, extension calls and asyncio come next, and transactions once `librr_client` has
 them. Message headers come once the server refuses repeated header names. The API may still change before 1.0, and so may `librr_client`: use a library built from the same server
 version as the servers.
 
@@ -216,6 +216,35 @@ that, call `sub.ping()` now and then, or the connection is cut and the batch com
 `keepalive=` on `subscribe()` sets how often the client checks the server in turn (30 s by
 default).
 
+## The cluster
+
+`client.cluster` reads the members, data groups, settings and health of the cluster, as the client's
+node knows them. Each call needs monitor or admin on `*`.
+
+```python
+from ratchetrelay import HealthState
+
+cluster = client.cluster
+
+for node in cluster.nodes.list():
+    print(node.id, node.address, node.voting, node.health.state, node.health.reasons)
+
+if cluster.health().worst_state is not HealthState.OK:
+    ...  # a member is degraded, unhealthy or has not reported
+
+print(cluster.nodes.health("rr2.example.org:7443"))  # asks that node, on a connection of its own
+
+for group in cluster.groups.list():  # the cluster group, the default group, then the others
+    print(group.name, group.leader, len(group.voters), group.topic_count)
+
+print(cluster.settings.get())
+```
+
+`nodes.health(node)` raises when the node cannot be reached, or answers `BUSY` because it is stuck:
+treat both as unhealthy. `HealthReason` names the reasons this SDK knows, and
+`unknown_reason_bits` keeps those of a newer server. `groups.list(node=...)` asks one node, as
+`topics.list` does.
+
 ## Errors and retries
 
 | Exception | When |
@@ -241,7 +270,9 @@ The client tries a request again by itself while the server answers that it did 
 every try and wait fits in the client's `timeout`. After `NO_LEADER` or `STOPPING` it moves to
 another node, so give it more than one. A timeout or a lost connection is never retried, because the
 outcome is unknown: send the same message again, with the same id, to find out. Turn the retries
-off with `Client(..., retry=False)`.
+off with `Client(..., retry=False)`: that covers requests and `subscribe()`. Once open, a
+subscription's `poll()`, `take()` and `seek()` still wait through a lost connection or a busy server
+within their timeouts, because `librr_client` reconnects a subscription only on its next call.
 
 ## Threads
 

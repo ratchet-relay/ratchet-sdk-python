@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from . import _retry
 from ._impl.admin import AdminImpl
+from ._impl.cluster import ClusterImpl
 from ._native import errors as native_errors
 from ._native import library
 from ._native import types as t
@@ -21,6 +22,7 @@ from .messaging import OutgoingMessage, PublishResult, Start, Subscription
 
 if TYPE_CHECKING:
     from .admin import Admin
+    from .cluster import Cluster
 
 T = TypeVar("T")
 
@@ -357,6 +359,12 @@ class Client:
         return AdminImpl(self)
 
     @property
+    def cluster(self) -> Cluster:
+        """The cluster: ``client.cluster.nodes.list()``. It uses this client's connection, except
+        where a call names a node."""
+        return ClusterImpl(self)
+
+    @property
     def peer(self) -> NodeAddress:
         """The node that the connection is on now. It changes when a request follows a redirect."""
 
@@ -471,10 +479,16 @@ class Client:
         raise error
 
     def _request_on(
-        self, node: str | NodeAddress, call: Callable[[int], tuple[int, T]], what: str
+        self,
+        node: str | NodeAddress,
+        call: Callable[[int], tuple[int, T]],
+        what: str,
+        *,
+        retry: bool = True,
     ) -> T:
         """A request on a connection of its own to that node, closed after it: no failover, and the
-        client's own connection stays where it is."""
+        client's own connection stays where it is. retry=False: a not-taken refusal raises at once
+        even when the client retries."""
         target = NodeAddress.parse(node) if isinstance(node, str) else node
 
         if not isinstance(target, NodeAddress):
@@ -503,7 +517,7 @@ class Client:
             finally:
                 self._native.close(conn)
 
-        return _retry.call(attempt, limit=self._timeout, retry=self._retry)
+        return _retry.call(attempt, limit=self._timeout, retry=self._retry and retry)
 
     def _call_error(self, conn: int, rc: int, what: str) -> tuple[BaseException, int, NodeAddress]:
         """The exception for a failed call on conn, its server error code and the node."""
