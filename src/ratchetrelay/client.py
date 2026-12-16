@@ -17,7 +17,7 @@ from ._native import errors as native_errors
 from ._native import library
 from ._native import types as t
 from .errors import ErrorCode, RequestTimeoutError, ServerError, TlsError
-from .messaging import Message, PublishResult
+from .messaging import Message, PublishResult, Start, Subscription
 
 if TYPE_CHECKING:
     from .admin import Admin
@@ -149,6 +149,56 @@ def _check_topic(topic: str) -> bytes:
         raise ValueError(f"a topic name has 1 to {t.RRC_TOPIC_NAME_MAX} bytes: {topic!r}")
 
     return raw
+
+
+_STARTS = {
+    Start.RESUME: t.RRC_START_RESUME,
+    Start.EARLIEST: t.RRC_START_EARLIEST,
+    Start.LATEST: t.RRC_START_LATEST,
+}
+
+
+def _check_name(name: str) -> bytes:
+    if not isinstance(name, str):
+        raise TypeError(f"a subscription name must be a str, not {type(name).__name__}")
+
+    raw = name.encode("utf-8")
+
+    if not 0 < len(raw) <= t.RRC_SUB_NAME_MAX or b"\0" in raw:
+        raise ValueError(f"a subscription name has 1 to {t.RRC_SUB_NAME_MAX} bytes: {name!r}")
+
+    return raw
+
+
+def _check_count(what: str, value: int | None, most: int) -> int:
+    """value, or 0 (the server default) for None."""
+    if value is None:
+        return 0
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{what} must be an int or None, not {type(value).__name__}")
+
+    if not 1 <= value <= most:
+        raise ValueError(f"{what} must be 1 to {most}, not {value}")
+
+    return value
+
+
+def _keepalive_ms(keepalive: float | timedelta | None) -> int:
+    """The keepalive in milliseconds, or 0 (the library's 30 s) for None."""
+    if keepalive is None:
+        return 0
+
+    if isinstance(keepalive, bool) or not isinstance(keepalive, (int, float, timedelta)):
+        raise TypeError(f"keepalive must be seconds or a timedelta, not {type(keepalive).__name__}")
+
+    seconds = keepalive.total_seconds() if isinstance(keepalive, timedelta) else float(keepalive)
+    ms = round(seconds * 1000)
+
+    if not t.RRC_CONSUMER_KEEPALIVE_MIN_MS <= ms <= t.RRC_CONSUMER_KEEPALIVE_MAX_MS:
+        raise ValueError(f"keepalive must be 0.1 to 3600 s, not {keepalive}")
+
+    return ms
 
 
 class _Handle:
@@ -333,6 +383,56 @@ class Client:
             return rc, PublishResult.DUPLICATE if duplicate else PublishResult.PUBLISHED
 
         return self._request(publish, f"send to {topic}")
+
+    def subscribe(
+        self,
+        topic: str,
+        name: str,
+        *,
+        start: Start = Start.RESUME,
+        batch_max_messages: int | None = None,
+        batch_max_bytes: int | None = None,
+        keepalive: float | timedelta | None = None,
+    ) -> Subscription:
+        """Subscribe to a topic under a subscription name, on a connection of its own.
+
+        Needs consume on the topic. The server keeps, per name, how far the messages were
+        acknowledged: a subscription that opens the name again starts after that point, and start
+        applies only to a name with no usable place. It tries the client's nodes in order, and
+        passes the others to librr_client for its reconnects. A node that cannot serve now (BUSY,
+        NO_LEADER, STOPPING, NOT_ACCEPTING) or cannot be reached moves it to the next one, and
+        passes repeat within the client's timeout. Any other refusal raises ServerError, for
+        example DENIED, UNKNOWN_TOPIC, or CURSOR_BEHIND_RETENTION with Start.RESUME.
+
+        Args:
+            batch_max_messages: the most messages of a batch (1 to 4096), None for the server's.
+            batch_max_bytes: the most bytes of a batch, None for the server's; the server cuts it to
+                its maximum.
+            keepalive: after this long (seconds or a timedelta, 0.1 to 3600) with nothing from the
+                server, a poll sends a PING, and after three times as long the connection is dead
+                and reconnects. None for 30 s.
+        """
+        raw_topic = _check_topic(topic)
+        raw_name = _check_name(name)
+
+        if not isinstance(start, Start):
+            raise TypeError(f"start must be a Start, not {type(start).__name__}")
+
+        copts = t.ConsumerOptions(
+            batch_max_messages=_check_count(
+                "batch_max_messages", batch_max_messages, t.RRC_BATCH_MESSAGES_MAX
+            ),
+            batch_max_bytes=_check_count("batch_max_bytes", batch_max_bytes, _MAX_TIMEOUT_MS),
+            start=_STARTS[start],
+            keepalive_ms=_keepalive_ms(keepalive),
+        )
+
+        if self._closed:
+            raise RuntimeError("the client is closed")
+
+        from ._impl.subscription import Consumer
+
+        return Subscription(Consumer(self, topic, raw_topic, name, raw_name, copts))
 
     def _request(self, call: Callable[[int], tuple[int, T]], what: str) -> T:
         def attempt(left: float) -> T:

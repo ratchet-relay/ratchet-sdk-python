@@ -1,4 +1,4 @@
-"""Messages and their ids."""
+"""Messages and their ids, and subscriptions."""
 
 from __future__ import annotations
 
@@ -6,8 +6,15 @@ import builtins
 import enum
 import hashlib
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, NoReturn
+
+if TYPE_CHECKING:
+    from ._impl.subscription import Consumer
+    from ._native import types as t
+    from .client import NodeAddress
 
 _ID_BYTES = 16
 # Hashed before the parts in MessageId.from_parts: version 1 of the algorithm.
@@ -134,3 +141,196 @@ class PublishResult(enum.Enum):
 
     DUPLICATE = "duplicate"
     """The topic already holds a message with this id: the first one stays."""
+
+
+class Start(enum.Enum):
+    """Where a subscription name with no usable place starts: one never acknowledged, or one whose
+    next message retention deleted. A name with a usable place opens there whatever the start."""
+
+    RESUME = "resume"
+    """At the first message kept. A place that retention deleted is refused
+    (CURSOR_BEHIND_RETENTION): subscribe again with EARLIEST or LATEST to skip it."""
+
+    EARLIEST = "earliest"
+    """At the first message kept: the deleted ones are skipped."""
+
+    LATEST = "latest"
+    """After the last message: only new ones come."""
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """A message as a subscription delivers it. The value is copied out of the library once, when
+    the batch arrives."""
+
+    sequence: int
+    """The place of the message in the topic, from 1."""
+    commit_time: datetime
+    """When the server committed it (UTC)."""
+    message_id: MessageId
+    value: bytes
+    schema_version: int
+    """The schema version (payload tag) the message was published with, 0 for none."""
+    redelivered: bool
+    """The serving node sent this message before: it may already have been processed."""
+    transaction_start: bool
+    """The first message of its transaction."""
+    transaction_end: bool
+    """The last message of its transaction."""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.message_id, MessageId):
+            raise TypeError(f"message_id must be a MessageId, not {type(self.message_id).__name__}")
+
+        if not isinstance(self.value, bytes):
+            raise TypeError(f"value must be bytes, not {type(self.value).__name__}")
+
+        if not isinstance(self.commit_time, datetime) or self.commit_time.tzinfo is None:
+            raise TypeError("commit_time must be an aware datetime")
+
+        if self.sequence < 1:
+            raise ValueError(f"a sequence starts at 1, not {self.sequence}")
+
+
+class Batch:
+    """The messages of one delivery, in sequence order, never empty. Acknowledging is cumulative:
+    it covers every earlier message of the subscription too.
+
+    An acknowledgment is sent, not confirmed: after a failure of the server or the connection the
+    messages can come again. A batch from before a reconnect or a seek is no longer acknowledged:
+    ack() then sends nothing, and its messages come again or the seek moved past them.
+    """
+
+    __slots__ = ("_c", "_consumer", "deliveries")
+
+    def __init__(self, consumer: Consumer, c: t.Batch, deliveries: tuple[Delivery, ...]) -> None:
+        self._consumer = consumer
+        self._c = c
+        self.deliveries = deliveries
+
+    @property
+    def first_sequence(self) -> int:
+        return self.deliveries[0].sequence
+
+    @property
+    def last_sequence(self) -> int:
+        return self.deliveries[-1].sequence
+
+    def __len__(self) -> int:
+        return len(self.deliveries)
+
+    def __iter__(self) -> Iterator[Delivery]:
+        return iter(self.deliveries)
+
+    def __repr__(self) -> str:
+        return f"Batch({self.first_sequence}..{self.last_sequence}, {len(self)} messages)"
+
+    def ack(self) -> None:
+        """Acknowledge every message of the batch, and every earlier one.
+
+        Quiet when the connection is lost (the messages come again after the reconnect) or the
+        subscription is closed. Raises SubscriptionEndedError when the server ended it.
+        """
+        self._consumer.ack(self._c, None)
+
+    def ack_to(self, sequence: int) -> None:
+        """Acknowledge up to sequence, which must be inside the batch, and every earlier one."""
+        if isinstance(sequence, bool) or not isinstance(sequence, int):
+            raise TypeError(f"sequence must be an int, not {type(sequence).__name__}")
+
+        if not self.first_sequence <= sequence <= self.last_sequence:
+            raise ValueError(
+                f"sequence {sequence} is outside the batch "
+                f"({self.first_sequence} to {self.last_sequence})"
+            )
+
+        self._consumer.ack(self._c, sequence)
+
+
+class Subscription:
+    """A named subscription to a topic, on a connection of its own: ``client.subscribe(...)``.
+
+    The server keeps, per subscription name, how far its messages were acknowledged. A second
+    subscription of the same name stands by, and gets messages once the first is gone.
+
+    Use it from one thread at a time. When its connection is lost, librr_client reconnects during
+    the next poll, at the node that served last, then the client's other nodes, and resumes after
+    the last acknowledgment: messages that were not acknowledged come again. Closing it keeps the
+    name and its place on the server.
+    """
+
+    __slots__ = ("__weakref__", "_consumer")
+
+    def __init__(self, consumer: Consumer) -> None:
+        self._consumer = consumer
+
+    def __enter__(self) -> Subscription:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __iter__(self) -> Iterator[Batch]:
+        """Each batch as take() returns it, until the subscription is closed."""
+        while not self._consumer.closed:
+            batch = self._consumer.take(stop_when_closed=True)
+
+            if batch is None:
+                return
+
+            yield batch
+
+    def __repr__(self) -> str:
+        state = ", closed" if self._consumer.closed else ""
+        return f"Subscription({self.topic!r}, {self.name!r}{state})"
+
+    @property
+    def topic(self) -> str:
+        return self._consumer.topic
+
+    @property
+    def name(self) -> str:
+        return self._consumer.name
+
+    @property
+    def closed(self) -> bool:
+        return self._consumer.closed
+
+    @property
+    def peer(self) -> NodeAddress:
+        """The node of the last connection: the one it followed a redirect to, if any."""
+        return self._consumer.peer()
+
+    @property
+    def reconnects(self) -> int:
+        """How many times librr_client reconnected the subscription."""
+        return self._consumer.reconnects()
+
+    def poll(self, timeout: float | timedelta) -> Batch | None:
+        """The next batch, or None when none came within timeout (seconds or a timedelta; 0 does
+        not wait).
+
+        No batch comes when the topic has no new message, another subscription of the name is
+        the active one, or the delivery window is full of messages not acknowledged. While the
+        connection is lost, or the server answers that it cannot serve now (BUSY, NO_LEADER,
+        STOPPING), it waits and tries again within the timeout; when the time ends first it raises
+        that error (retryable), and the subscription stays usable. SubscriptionEndedError: the
+        server ended the subscription for good, or it is closed.
+        """
+        return self._consumer.poll(timeout)
+
+    def take(self) -> Batch:
+        """The next batch: waits as long as it takes, through a lost connection too."""
+        batch = self._consumer.take(stop_when_closed=False)
+        assert batch is not None
+        return batch
+
+    def ping(self) -> None:
+        """Keep the connection while working on a batch for longer than the server's keepalive.
+        poll() and take() keep it otherwise. Quiet when the connection is lost: the next poll
+        reconnects."""
+        self._consumer.ping()
+
+    def close(self) -> None:
+        """Close the connection. The server keeps the name and its place. Safe to call twice."""
+        self._consumer.close()
