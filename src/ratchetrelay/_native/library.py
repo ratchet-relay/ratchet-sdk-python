@@ -141,6 +141,20 @@ class SampleCopy:
     value_size: int
 
 
+@dataclass(frozen=True, slots=True)
+class MessageCopy:
+    """A consumed message, copied out of the consumer's buffer."""
+
+    sequence: int
+    commit_time_us: int
+    payload_tag: int
+    message_id: bytes
+    value: bytes
+    redelivered: bool
+    txn_first: bool
+    txn_last: bool
+
+
 def _text(raw: bytes | None) -> str:
     return "" if raw is None else raw.decode("utf-8", "replace")
 
@@ -249,6 +263,7 @@ class Native:
             ctypes.c_int,
         )
         self._bind_admin(bind, c_conn)
+        self._bind_consumer(bind)
 
     def _bind_admin(self, bind: Any, c_conn: Any) -> None:
         """The ACL, extension change and sample calls."""
@@ -292,6 +307,36 @@ class Native:
             ctypes.c_int,
         )
         self._sample_free = bind("rrc_sample_free", (ctypes.POINTER(t.Sample),), None)
+
+    def _bind_consumer(self, bind: Any) -> None:
+        """The consumer calls."""
+        c_consumer = ctypes.c_void_p
+        p_batch = ctypes.POINTER(t.Batch)
+        self._consumer_open = bind(
+            "rrc_consumer_open",
+            (
+                ctypes.POINTER(t.Options),
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.POINTER(t.ConsumerOptions),
+                ctypes.POINTER(c_consumer),
+                ctypes.POINTER(ctypes.c_int),
+            ),
+            ctypes.c_int,
+        )
+        self._consumer_close = bind("rrc_consumer_close", (c_consumer,), None)
+        self._consumer_next = bind(
+            "rrc_consumer_next", (c_consumer, ctypes.c_uint32, p_batch), ctypes.c_int
+        )
+        self._consumer_ack = bind("rrc_consumer_ack", (c_consumer, p_batch), ctypes.c_int)
+        self._consumer_ack_to = bind(
+            "rrc_consumer_ack_to", (c_consumer, p_batch, ctypes.c_uint64), ctypes.c_int
+        )
+        self._consumer_ping = bind("rrc_consumer_ping", (c_consumer,), ctypes.c_int)
+        self._consumer_reconnects = bind("rrc_consumer_reconnects", (c_consumer,), ctypes.c_int)
+        self._consumer_server_error = bind("rrc_consumer_server_error", (c_consumer,), ctypes.c_int)
+        self._consumer_peer_host = bind("rrc_consumer_peer_host", (c_consumer,), ctypes.c_char_p)
+        self._consumer_peer_port = bind("rrc_consumer_peer_port", (c_consumer,), ctypes.c_uint16)
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         """(status, server error, connection handle or None)."""
@@ -466,3 +511,75 @@ class Native:
             )
         finally:
             self._sample_free(ctypes.byref(out))
+
+    def consumer_open(
+        self, options: t.Options, topic: bytes, name: bytes, copts: t.ConsumerOptions
+    ) -> tuple[int, int, int | None]:
+        """(status, server error, consumer handle or None)."""
+        consumer = ctypes.c_void_p()
+        server_error = ctypes.c_int(t.RRC_SRV_NONE)
+        rc = int(
+            self._consumer_open(
+                ctypes.byref(options),
+                topic,
+                name,
+                ctypes.byref(copts),
+                ctypes.byref(consumer),
+                ctypes.byref(server_error),
+            )
+        )
+        return rc, int(server_error.value), consumer.value
+
+    def consumer_close(self, consumer: int) -> None:
+        self._consumer_close(consumer)
+
+    def consumer_next(
+        self, consumer: int, timeout_ms: int
+    ) -> tuple[int, t.Batch, list[MessageCopy]]:
+        """(status, the batch struct, a copy of each message). The struct's message pointer is
+        valid only until the next consumer call; acknowledging needs only the rest of it."""
+        batch = t.Batch()
+        rc = int(self._consumer_next(consumer, timeout_ms, ctypes.byref(batch)))
+
+        if rc != t.RRC_OK or not batch.messages:
+            return rc, batch, []
+
+        copies = []
+
+        for i in range(batch.count):
+            m = batch.messages[i]
+            # An empty value is NULL with length 0.
+            value = ctypes.string_at(m.value, m.value_len) if m.value_len else b""
+            copies.append(
+                MessageCopy(
+                    sequence=int(m.sequence),
+                    commit_time_us=int(m.commit_time_us),
+                    payload_tag=int(m.payload_tag),
+                    message_id=bytes(m.message_id),
+                    value=value,
+                    redelivered=bool(m.redelivered),
+                    txn_first=bool(m.txn_first),
+                    txn_last=bool(m.txn_last),
+                )
+            )
+
+        return rc, batch, copies
+
+    def consumer_ack(self, consumer: int, batch: t.Batch, sequence: int | None) -> int:
+        """Acknowledge the whole batch, or up to sequence inside it."""
+        if sequence is None:
+            return int(self._consumer_ack(consumer, ctypes.byref(batch)))
+
+        return int(self._consumer_ack_to(consumer, ctypes.byref(batch), sequence))
+
+    def consumer_ping(self, consumer: int) -> int:
+        return int(self._consumer_ping(consumer))
+
+    def consumer_reconnects(self, consumer: int) -> int:
+        return int(self._consumer_reconnects(consumer))
+
+    def consumer_server_error(self, consumer: int) -> int:
+        return int(self._consumer_server_error(consumer))
+
+    def consumer_peer(self, consumer: int) -> tuple[str, int]:
+        return _text(self._consumer_peer_host(consumer)), int(self._consumer_peer_port(consumer))

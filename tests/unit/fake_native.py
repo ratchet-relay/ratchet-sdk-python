@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ratchetrelay import ErrorCode
@@ -11,6 +12,37 @@ from ratchetrelay._native import types as t
 
 IDENTITY = "spiffe://example.org/node/*"
 NOT_TAKEN = {ErrorCode.BUSY, ErrorCode.STOPPING, ErrorCode.NO_LEADER}
+
+
+@dataclass(frozen=True)
+class ConsumerOpen:
+    """What rrc_consumer_open was called with."""
+
+    node: tuple[str, int]
+    timeout_ms: int
+    topic: bytes
+    name: bytes
+    batch_max_messages: int
+    batch_max_bytes: int
+    start: int
+    keepalive_ms: int
+    nodes: list[tuple[str, int]]
+
+
+def message(sequence: int, value: bytes = b"v", **fields: object) -> library.MessageCopy:
+    """A consumed message as the library copies it."""
+    values: dict[str, object] = {
+        "sequence": sequence,
+        "commit_time_us": 1_700_000_000_000_000 + sequence,
+        "payload_tag": 0,
+        "message_id": bytes([sequence % 255 + 1]) * 16,
+        "value": value,
+        "redelivered": False,
+        "txn_first": False,
+        "txn_last": False,
+    }
+    values.update(fields)
+    return library.MessageCopy(**values)  # type: ignore[arg-type]
 
 
 @dataclass
@@ -50,6 +82,21 @@ class FakeNative:
     acl_changes: list[tuple[int, list[tuple[int, bytes, bytes, int]]]] = field(default_factory=list)
     samples: list[library.SampleCopy | None] = field(default_factory=list)
     budgets: list[int] = field(default_factory=list)
+    # Consumers: rrc_consumer_open answers as connect does, from refusals. Each next answers the
+    # next entry of next_answers, (status, server error, messages), or nothing came; a next that
+    # brings no messages calls waited with its timeout in seconds, so a test clock can move.
+    consumer_opens: list[ConsumerOpen] = field(default_factory=list)
+    consumers: dict[int, tuple[str, int]] = field(default_factory=dict)
+    consumers_closed: list[int] = field(default_factory=list)
+    next_answers: list[tuple[int, int, list[library.MessageCopy]]] = field(default_factory=list)
+    next_timeouts: list[int] = field(default_factory=list)
+    waited: Callable[[float], None] = lambda seconds: None
+    consumer_error: int = t.RRC_SRV_NONE
+    acks: list[tuple[int, int, int | None]] = field(default_factory=list)
+    ack_answers: list[int] = field(default_factory=list)
+    pings: int = 0
+    ping_answers: list[int] = field(default_factory=list)
+    reconnect_count: int = 0
 
     def connect(self, options: t.Options) -> tuple[int, int, int | None]:
         node = (options.host.decode(), options.port)
@@ -239,3 +286,80 @@ class FakeNative:
             return rc, None
 
         return rc, self.samples.pop(0) if self.samples else None
+
+    def consumer_open(
+        self, options: t.Options, topic: bytes, name: bytes, copts: t.ConsumerOptions
+    ) -> tuple[int, int, int | None]:
+        node = (options.host.decode(), options.port)
+        self.consumer_opens.append(
+            ConsumerOpen(
+                node=node,
+                timeout_ms=options.timeout_ms,
+                topic=topic,
+                name=name,
+                batch_max_messages=copts.batch_max_messages,
+                batch_max_bytes=copts.batch_max_bytes,
+                start=copts.start,
+                keepalive_ms=copts.keepalive_ms,
+                nodes=[
+                    (copts.nodes[i].host.decode(), copts.nodes[i].port)
+                    for i in range(copts.node_count)
+                ],
+            )
+        )
+        queue = self.refusals.get(node)
+
+        if queue:
+            rc, server_error = queue.pop(0) if len(queue) > 1 else queue[0]
+
+            if rc != t.RRC_OK:
+                return rc, server_error, None
+
+        self._next += 1
+        self.consumers[self._next] = node
+        return t.RRC_OK, t.RRC_SRV_NONE, self._next
+
+    def consumer_close(self, consumer: int) -> None:
+        assert consumer in self.consumers, "closed twice or never opened"
+        del self.consumers[consumer]
+        self.consumers_closed.append(consumer)
+
+    def consumer_next(
+        self, consumer: int, timeout_ms: int
+    ) -> tuple[int, t.Batch, list[library.MessageCopy]]:
+        assert consumer in self.consumers
+        self.next_timeouts.append(timeout_ms)
+        rc, server_error, messages = (
+            self.next_answers.pop(0) if self.next_answers else (t.RRC_OK, t.RRC_SRV_NONE, [])
+        )
+        self.consumer_error = server_error
+        batch = t.Batch()
+
+        if messages:
+            batch.count = len(messages)
+            batch.first_sequence = messages[0].sequence
+            batch.last_sequence = messages[-1].sequence
+        else:
+            self.waited(timeout_ms / 1000)
+
+        return rc, batch, messages
+
+    def consumer_ack(self, consumer: int, batch: t.Batch, sequence: int | None) -> int:
+        assert consumer in self.consumers
+        self.acks.append((int(batch.first_sequence), int(batch.last_sequence), sequence))
+        rc = self.ack_answers.pop(0) if self.ack_answers else t.RRC_OK
+        return rc
+
+    def consumer_ping(self, consumer: int) -> int:
+        assert consumer in self.consumers
+        self.pings += 1
+        return self.ping_answers.pop(0) if self.ping_answers else t.RRC_OK
+
+    def consumer_reconnects(self, consumer: int) -> int:
+        return self.reconnect_count
+
+    def consumer_server_error(self, consumer: int) -> int:
+        return self.consumer_error
+
+    def consumer_peer(self, consumer: int) -> tuple[str, int]:
+        return self.consumers[consumer]

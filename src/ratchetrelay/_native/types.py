@@ -55,6 +55,24 @@ RRC_ALTER_RETENTION = 1
 RRC_ALTER_MAX_MESSAGE = 2
 RRC_ALTER_SEGMENT = 4
 
+RRC_HEADER_NAME_MAX = 32
+RRC_HEADER_VALUE_MAX = 512
+RRC_HEADERS_MAX = 8
+
+RRC_SUB_NAME_MAX = 127
+RRC_BATCH_MESSAGES_MAX = 4096
+RRC_START_RESUME = 0
+RRC_START_EARLIEST = 1
+RRC_START_LATEST = 2
+RRC_CONSUMER_NODES_MAX = 16
+RRC_CONSUMER_KEEPALIVE_MIN_MS = 100
+RRC_CONSUMER_KEEPALIVE_MAX_MS = 3_600_000
+
+RRC_SEEK_SEQUENCE = 0
+RRC_SEEK_EARLIEST = 1
+RRC_SEEK_LATEST = 2
+RRC_SEEK_TIME = 3
+
 
 class Options(ctypes.Structure):
     _fields_ = (
@@ -238,6 +256,63 @@ class Sample(ctypes.Structure):
     )
 
 
+class FoundNode(ctypes.Structure):
+    _fields_ = (
+        ("port", ctypes.c_uint16),
+        ("host", ctypes.c_char * (RRC_NODE_HOST_MAX + 1)),
+    )
+
+
+class Header(ctypes.Structure):
+    _fields_ = (
+        ("name", ctypes.c_void_p),
+        ("name_len", ctypes.c_size_t),
+        ("value", ctypes.POINTER(ctypes.c_uint8)),
+        ("value_len", ctypes.c_size_t),
+    )
+
+
+class ConsumerOptions(ctypes.Structure):
+    _fields_ = (
+        ("batch_max_messages", ctypes.c_uint32),
+        ("batch_max_bytes", ctypes.c_uint32),
+        ("start", ctypes.c_uint32),
+        ("keepalive_ms", ctypes.c_uint32),
+        ("nodes", ctypes.POINTER(FoundNode)),
+        ("node_count", ctypes.c_size_t),
+    )
+
+
+class ConsumedMessage(ctypes.Structure):
+    _fields_ = (
+        ("sequence", ctypes.c_uint64),
+        ("commit_time_us", ctypes.c_uint64),
+        ("payload_tag", ctypes.c_uint32),
+        ("message_id", ctypes.c_uint8 * RRC_ID_BYTES),
+        ("key", ctypes.POINTER(ctypes.c_uint8)),
+        ("key_len", ctypes.c_size_t),
+        ("value", ctypes.POINTER(ctypes.c_uint8)),
+        ("value_len", ctypes.c_size_t),
+        ("header_count", ctypes.c_size_t),
+        ("headers_", ctypes.POINTER(ctypes.c_uint8)),
+        ("redelivered", ctypes.c_int),
+        ("txn_first", ctypes.c_int),
+        ("txn_last", ctypes.c_int),
+        ("headers_len_", ctypes.c_uint32),
+    )
+
+
+class Batch(ctypes.Structure):
+    _fields_ = (
+        ("messages", ctypes.POINTER(ConsumedMessage)),
+        ("count", ctypes.c_size_t),
+        ("first_sequence", ctypes.c_uint64),
+        ("last_sequence", ctypes.c_uint64),
+        ("generation_", ctypes.c_uint32),
+        ("epoch_", ctypes.c_uint32),
+    )
+
+
 # The C name of each struct copied here, for the layout test and the size check at load.
 STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_options_t": Options,
@@ -255,4 +330,9 @@ STRUCTS: dict[str, type[ctypes.Structure]] = {
     "rrc_acl_row_t": AclRow,
     "rrc_acl_changed_t": AclChanged,
     "rrc_sample_t": Sample,
+    "rrc_found_node_t": FoundNode,
+    "rrc_header_t": Header,
+    "rrc_consumer_options_t": ConsumerOptions,
+    "rrc_message_t": ConsumedMessage,
+    "rrc_batch_t": Batch,
 }

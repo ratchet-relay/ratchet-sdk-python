@@ -36,7 +36,15 @@ from .errors import (
     SubscriptionEndedError,
     TlsError,
 )
-from .messaging import Message, MessageId, PublishResult
+from .messaging import (
+    Batch,
+    Delivery,
+    Message,
+    MessageId,
+    PublishResult,
+    Start,
+    Subscription,
+)
 
 __all__ = [
     "AclAction",
@@ -45,10 +53,12 @@ __all__ = [
     "AclTable",
     "Acls",
     "Admin",
+    "Batch",
     "Client",
     "ConnectionFailedError",
     "CreatedButNotReadError",
     "DeleteImpact",
+    "Delivery",
     "Encryption",
     "ErrorCode",
     "ExtensionChange",
@@ -68,6 +78,8 @@ __all__ = [
     "ServerError",
     "ServerLimits",
     "StaleVersionError",
+    "Start",
+    "Subscription",
     "SubscriptionEndedError",
     "TlsConfig",
     "TlsError",
