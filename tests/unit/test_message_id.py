@@ -1,4 +1,4 @@
-"""MessageId, Message and the from_parts vectors shared with the Java SDK."""
+"""MessageId, OutgoingMessage and the from_parts vectors shared with the Java SDK."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ratchetrelay import Message, MessageId
+from ratchetrelay import MessageId, OutgoingMessage
 
 VECTORS = Path(__file__).parent.parent / "data" / "message-id-vectors.txt"
 
@@ -98,11 +98,11 @@ def test_equal_ids_hash_alike_and_pickle() -> None:
 
 
 def test_message_checks_its_fields() -> None:
-    message = Message(MessageId.random(), b"value")
+    message = OutgoingMessage(MessageId.random(), b"value")
     assert message.value == b"value"
 
     with pytest.raises(TypeError):
-        Message(message.id.bytes, b"value")  # type: ignore[arg-type]
+        OutgoingMessage(message.id.bytes, b"value")  # type: ignore[arg-type]
 
     with pytest.raises(TypeError):
-        Message(message.id, "value")  # type: ignore[arg-type]
+        OutgoingMessage(message.id, "value")  # type: ignore[arg-type]

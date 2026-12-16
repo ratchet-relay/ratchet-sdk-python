@@ -11,9 +11,9 @@ from ratchetrelay import (
     Client,
     ConnectionFailedError,
     ErrorCode,
-    Message,
     MessageId,
     NodeAddress,
+    OutgoingMessage,
     PublishResult,
     ServerError,
     TlsError,
@@ -24,8 +24,8 @@ from tests.integration.local_rrd import SERVER_IDENTITY, LocalRrd, free_port
 pytestmark = pytest.mark.integration
 
 
-def _message(value: bytes = b"hello") -> Message:
-    return Message(MessageId.random(), value)
+def _message(value: bytes = b"hello") -> OutgoingMessage:
+    return OutgoingMessage(MessageId.random(), value)
 
 
 def test_send_publishes_then_finds_the_duplicate(client: Client) -> None:
@@ -33,7 +33,9 @@ def test_send_publishes_then_finds_the_duplicate(client: Client) -> None:
 
     assert client.send(TOPIC, message) is PublishResult.PUBLISHED
     assert client.send(TOPIC, message) is PublishResult.DUPLICATE
-    assert client.send(TOPIC, Message(message.id, b"other value")) is PublishResult.DUPLICATE
+    assert (
+        client.send(TOPIC, OutgoingMessage(message.id, b"other value")) is PublishResult.DUPLICATE
+    )
 
 
 def test_server_limits(client: Client) -> None:

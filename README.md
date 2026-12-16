@@ -78,7 +78,7 @@ it found.
 ## Example
 
 ```python
-from ratchetrelay import Client, Message, MessageId, PublishResult, TlsConfig
+from ratchetrelay import Client, MessageId, OutgoingMessage, PublishResult, TlsConfig
 
 tls = TlsConfig("/etc/ratchet/client.pem", "/etc/ratchet/client.key", "/etc/ratchet/ca.pem")
 
@@ -86,7 +86,7 @@ with Client(
     ["rr1.example.org:7443", "rr2.example.org:7443"], tls, "spiffe://example.org/node/*"
 ) as client:
     # The id is the idempotency key: the same message sent twice is stored once.
-    message = Message(MessageId.from_parts("order-1001"), b'{"total": 42}')
+    message = OutgoingMessage(MessageId.from_parts("order-1001"), b'{"total": 42}')
 
     if client.send("orders", message) is PublishResult.DUPLICATE:
         pass  # The topic already held this message.

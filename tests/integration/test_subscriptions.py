@@ -13,10 +13,10 @@ from ratchetrelay import (
     Batch,
     Client,
     ConnectionFailedError,
-    Delivery,
     ErrorCode,
-    Message,
+    IncomingMessage,
     MessageId,
+    OutgoingMessage,
     ServerError,
     Start,
     Subscription,
@@ -41,16 +41,18 @@ def _publish(client: Client, topic: str, *values: bytes) -> list[MessageId]:
     ids = []
 
     for value in values:
-        message = Message(MessageId.random(), value)
+        message = OutgoingMessage(MessageId.random(), value)
         client.send(topic, message)
         ids.append(message.id)
 
     return ids
 
 
-def _collect(sub: Subscription, count: int, timeout: float = 10.0) -> list[tuple[Batch, Delivery]]:
-    """(batch, delivery) for the next count deliveries."""
-    found: list[tuple[Batch, Delivery]] = []
+def _collect(
+    sub: Subscription, count: int, timeout: float = 10.0
+) -> list[tuple[Batch, IncomingMessage]]:
+    """(batch, message) for the next count messages."""
+    found: list[tuple[Batch, IncomingMessage]] = []
     deadline = time.monotonic() + timeout
 
     while len(found) < count:
